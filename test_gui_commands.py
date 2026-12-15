@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Real-GUI regression test for command-set availability gating.
 
+RAILFORM_MANUAL_TEST: needs a live GUI (FreeCADGui), so run_tests.py skips it.
+
 Run OUTSIDE freecadcmd (FreeCADGui only exists in the GUI binary):
 
     & "C:\\Program Files\\FreeCAD 1.1\\bin\\freecad.exe" test_gui_commands.py

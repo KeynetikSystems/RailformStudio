@@ -138,7 +138,7 @@ properties:
 
 | FreeCAD | OS | Status |
 |---|---|---|
-| **1.1.4** | Windows 11 | **Tested.** Headless suites (`test_core.py`, `test_panel_logic.py`, `test_panel_base.py`, `test_bezier_handles.py`, `test_provider_chains.py`, `rfstudio/test_gui_imports.py`) all pass — and exit nonzero on failure, so CI can trust them. The real-GUI command test (`test_gui_commands.py`, 134/134 checks on 2026-12-15) is tracked in this repo; run it manually with `freecad.exe`. |
+| **1.1.4** | Windows 11 | **Tested.** Headless suites (`test_core.py`, `test_panel_logic.py`, `test_panel_base.py`, `test_bezier_handles.py`, `test_provider_chains.py`, `rfstudio/test_gui_imports.py`) all pass — and exit nonzero on failure, so CI can trust them. The real-GUI command test (`test_gui_commands.py`, 134/134 checks on 2026-12-15) is tracked in this repo but needs a live `FreeCADGui`, so it is the one suite `run_tests.py` reports as SKIP; run it by hand with `freecad.exe`. |
 | **26.3.0** | Windows 11 | **Spot-checked 2026-12-15.** `test_core.py`, `test_panel_logic.py` and `test_bezier_handles.py` pass. |
 | 1.1.0 (AppImage) | Ubuntu (GitHub Actions) | **CI.** `.github/workflows/test.yml` downloads the official 1.1.0 AppImage and runs the headless suites on every push/PR to `main`; the mocked-Qt suites run under stock `python3`. |
 | 1.0.x | any | **Not supported.** `package.xml` floor raised to 1.1 in 0.1.1; 1.0 was never verified. |
@@ -208,26 +208,48 @@ activation and in `test_core.py`.
 
 ## Verify headlessly
 
-With FreeCAD's `freecadcmd` (or `freecad.exe`) on your machine — shown here via
-a typical Windows install path, adjust to yours:
+One command runs every suite, each under the interpreter it needs:
 
 ```powershell
-& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_core.py
-& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_panel_logic.py
-& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_bezier_handles.py
-& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_provider_chains.py
-python rfstudio\test_gui_imports.py        # GUI static smoke (<1s, no FreeCAD)
-python test_panel_base.py                  # panel scaffolding (mocked Qt)
+python run_tests.py            # everything
+python run_tests.py core logic  # only suites whose name matches a filter
 ```
-Expect `core tests done (0 failures)` / `panel_logic tests done (0 failures)`
-with no `FAIL` lines (the suites now exit nonzero if anything fails), and
-`All checks passed (27 modules, ...)` from the GUI harness. That harness fakes
+
+It discovers every `test_*.py` (plus `rfstudio/test_gui_imports.py`), runs the
+ones that `import FreeCAD` under `freecadcmd` and the rest under plain Python,
+and prints a PASS/FAIL/SKIP table. Set `FREECADCMD` if `freecadcmd` is not on
+`PATH`. A missing `freecadcmd` is a FAILURE, not a skip — quietly not running
+the geometry suites is exactly the problem this replaced.
+
+```text
+PASS test_bezier_handles.py
+PASS test_core.py
+PASS test_gui_checks_selftest.py
+SKIP test_gui_commands.py  (needs a live GUI)
+PASS test_panel_logic.py
+PASS test_provider_chains.py
+PASS rfstudio\test_gui_imports.py
+all suites passed
+```
+
+Individual suites still run on their own if you prefer (the same `freecadcmd`
+path as above). Expect `core tests done (0 failures)` /
+`panel_logic tests done (0 failures)` with no `FAIL` lines — the suites exit
+nonzero if anything fails — and `All checks passed (27 modules, ...)` from the
+GUI harness. That harness fakes
 FreeCAD/Qt/Coin and statically checks the whole panel layer — mocked imports,
 undefined self-calls, bare undefined names, cross-module references,
 import-time Qt class bases, and event-callback add/remove/null symmetry. It has
 caught real shipped bugs (deleted class headers, a stranded widget block in the
 sketch panel). It cannot verify runtime behavior — that needs a live FreeCAD
 session (see below).
+
+Two conventions keep the suite honest: test modules are **discovered**, not
+listed (a defined-but-unlisted `test_*` function never runs, which had already
+happened), and the workflow calls `run_tests.py` rather than enumerating steps.
+A suite that needs a live GUI (currently only `test_gui_commands.py`) declares
+`RAILFORM_MANUAL_TEST` in its docstring and is reported as SKIP rather than
+silently ignored.
 
 ## GUI smoke test (what only real Qt/Coin can show)
 1. Restart FreeCAD → pick **Railform Studio** in the workbench dropdown.

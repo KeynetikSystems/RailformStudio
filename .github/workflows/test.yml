@@ -1,4 +1,4 @@
-name: Headless Tests
+name: Tests
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   freecad:
-    name: Headless Tests (FreeCAD 1.1, Ubuntu)
+    name: All suites (FreeCAD 1.1, Ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -32,21 +32,24 @@ jobs:
           # with the full path here (bare `freecadcmd` is a 127 in-step).
           "$PWD/squashfs-root/usr/bin/freecadcmd" --version
 
-      # Each suite exits nonzero on failure (test_core/test_panel_logic
-      # count failures and sys.exit(1); test_provider_chains exits 1;
-      # test_bezier_handles runs unconditionally -- freecadcmd sets
-      # __name__ to the module name, so a __main__ guard is a no-op).
-      - name: Run headless core tests
-        run: freecadcmd test_core.py
+      # One command, discovered suite list -- a newly added test_*.py runs
+      # without anyone editing this workflow, which is exactly how six
+      # test_core.py tests (and two dead Inspect commands) went unnoticed.
+      # run_tests.py picks the interpreter per suite: freecadcmd for the ones
+      # that import FreeCAD, stock python3 for the GUI static checkers, and it
+      # reports test_gui_commands.py as SKIP (needs a live GUI).
+      # A missing freecadcmd is a failure there, not a skip.
+      - name: Run every test suite
+        run: python3 run_tests.py
 
-      - name: Run panel logic tests
-        run: freecadcmd test_panel_logic.py
-
-      - name: Run Bezier handle tests
-        run: freecadcmd test_bezier_handles.py
-
-      - name: Run provider chain validation
-        run: freecadcmd test_provider_chains.py
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output
+          path: |
+            *.log
+          if-no-files-found: ignore
 
   plain-python:
     name: GUI harness + panel base (stock Python, no FreeCAD)
@@ -57,14 +60,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # These suites fake FreeCAD/Qt (or need no FreeCAD at all), so
-      # they run best under the runner's stock python3 -- NOT under
-      # freecadcmd, where a real FreeCAD module would shadow the fakes.
-      - name: Run GUI import harness
-        run: python3 rfstudio/test_gui_imports.py
-
-      - name: Run GUI harness mutation self-test
-        run: python3 test_gui_checks_selftest.py
-
-      - name: Run panel base tests (mocked Qt)
-        run: python3 test_panel_base.py
+      # These suites fake FreeCAD/Qt (or need no FreeCAD at all), so they run
+      # best under the runner's stock python3 -- NOT under freecadcmd, where a
+      # real FreeCAD module would shadow the fakes. Running them here too
+      # proves they need nothing from FreeCAD being installed.
+      - name: Run the FreeCAD-free suites
+        run: python3 run_tests.py gui panel_base

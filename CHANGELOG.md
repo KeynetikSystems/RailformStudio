@@ -33,6 +33,63 @@ fresh `Unreleased` section above it.
   (a real Sweep: empty -> explains what is missing, complete -> `OK` + a face,
   then broken -> drops the stale surface), `test_input_visibility_is_gui_safe_headless`.
 
+### Fixed (two dead Inspect commands)
+- **`RFS_SurfaceReview` and `RFS_WorkflowGuide` were never registered.**
+  `panel_qa.SurfaceReviewPanel` / `WorkflowGuidePanel` exist and `taskpanels`
+  exports them, the Inspect menu and `TOOLBAR_PRIMARY` list both ids,
+  `_PANEL_NEEDS_SELECTION` even gates one of them, and the tool shelf runs
+  `RFS_WorkflowGuide` from its "New here? Open the Workflow guide" link -- but
+  neither id was in `commands._PANEL_COMMANDS`, so FreeCAD never got an
+  `addCommand` and both buttons were dead. Added (with the existing
+  `rfs_surface_review.svg` / `rfs_workflow.svg` icons). Found by the new
+  discovery runner: the test that covers the curated command set
+  (`test_curated_commands_expose_manufacturability_and_qa`) had been defined but
+  never listed, and its own `"RFS_Offset" in row` assertion was comparing
+  against a `(label, ids)` tuple, so it could never have passed either.
+- New `test_every_referenced_command_is_registered` checks the whole
+  cross-reference instead of six hand-picked ids: every menu/toolbar id, the
+  selection-gated and destructive-confirm sets, and every id the shelf runs
+  must be registered -- and every registered command must appear in a menu or
+  toolbar (so nothing is reachable only by a script).
+
+### Fixed (blank toolbar/menu icons)
+- Thirteen command entries pointed at icon filenames that were never in
+  `rfstudio/resources/`: `rfs_union.svg` (real file `rfs_boolean_union.svg`),
+  `rfs_sweep2.svg`, `rfs_sweepn.svg`, `rfs_blendclosed.svg`,
+  `rfs_trimintersect.svg`, `rfs_mesh2surf.svg`, `rfs_hl_export.svg`,
+  `rfs_subtract.svg`, `rfs_intersect.svg`. `commands._icon()` returns a path
+  whether or not the file exists, so those buttons silently drew an empty icon.
+  `RFS_TagProfile` / `RFS_TagRail` had no artwork at all and now ship
+  `rfs_tag_profile.svg` (blue) / `rfs_tag_rail.svg` (amber), matching the role
+  colours used in the viewport. Guarded by the new
+  `test_every_icon_reference_resolves`, which checks all 63 icon references
+  (commands, delegates and tree/view-provider kinds).
+
+### Changed (test running: discovery, not a hand-written list)
+- `test_core.py`, `test_panel_logic.py` and `test_bezier_handles.py` discover
+  their `test_*` functions in definition order instead of iterating a
+  hand-maintained tuple. Six `test_core.py` tests had been written and never
+  run (all six pass now, after the two fixes above).
+- New `run_tests.py`: finds every `test_*.py` plus `rfstudio/test_gui_imports.py`,
+  runs the FreeCAD-importing ones under `freecadcmd` and the rest under plain
+  Python (honouring `$FREECADCMD`), prints a PASS/FAIL/SKIP table, and fails if
+  a suite produced no verdict line. A missing `freecadcmd` is a FAILURE, not a
+  skip. Suites that need a live GUI declare `RAILFORM_MANUAL_TEST` and are
+  reported as SKIP (`test_gui_commands.py`).
+- `.github/workflows/test.yml` keeps the AppImage provisioning (the
+  `freecad/freecad-github-actions` reference 404s) and replaces the per-suite
+  steps with one `python3 run_tests.py`, so the suite list is discovered rather
+  than maintained. The extra `plain-python` job runs only the FreeCAD-free
+  suites, proving they need nothing from a FreeCAD install. This also drops the
+  old `python3 -c "import FreeCAD"` steps (they assumed FreeCAD was importable
+  from the system interpreter) and the "single points of failure" step (that
+  function returns `[]` by construction once every chain is native-first, so the
+  step could never fail). Provider-chain validation still runs, via the real
+  `test_provider_chains.py`.
+- README: `run_tests.py` replaces the per-suite command list; the
+  `test_gui_commands.py` note now says it is tracked but needs a live GUI (so it
+  is the one SKIP).
+
 ### Removed (properties that did nothing)
 - `Sweep` no longer carries `Blending`, `Parametrization` or `Extend`. The
   native two-rail skin never read them (`core.two_rail_sweep` builds

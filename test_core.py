@@ -1520,7 +1520,11 @@ def test_curated_commands_expose_manufacturability_and_qa():
                    "RFS_SurfaceReview", "RFS_WorkflowGuide",
                    "RFS_StitchShell"):
         assert cmd_id in commands._PANEL_COMMANDS, cmd_id
-    assert any("RFS_Offset" in row for row in commands.TOOLBARS)
+    # TOOLBARS is [(label, [ids...]), ...]; testing membership against the
+    # ROW (a 2-tuple) rather than its id list always failed for the wrong
+    # reason -- which nobody noticed, because this test was defined but never
+    # run until the runner switched to discovery.
+    assert any("RFS_Offset" in ids for _label, ids in commands.TOOLBARS)
     out("  curated commands   OK")
 
 
@@ -4262,6 +4266,35 @@ def test_every_referenced_command_is_registered():
         % ", ".join(orphaned))
     out("  every_referenced_command_is_registered OK  (%d ids)"
         % len(registered))
+
+
+def test_every_icon_reference_resolves():
+    """Every icon a command or a tree object names must exist on disk.
+
+    Thirteen command entries pointed at filenames that were never in
+    rfstudio/resources (rfs_union.svg vs the real rfs_boolean_union.svg,
+    rfs_sweep2.svg, rfs_hl_export.svg, ...). commands._icon() returns the path
+    whether or not the file exists, so FreeCAD just drew an empty icon and
+    nothing failed -- the buttons worked, they were only blank. Two ids
+    (RFS_TagProfile / RFS_TagRail) had no artwork at all and now use the role
+    colours (blue profile, amber rail)."""
+    from rfstudio import parametric
+    from rfstudio.commands import metadata
+
+    res = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "rfstudio", "resources")
+    refs = {}
+    for cid, entry in metadata._PANEL_COMMANDS.items():
+        refs[cid] = entry[3]
+    for cid, entry in metadata._DELEGATE_META.items():
+        refs[cid] = entry[2]
+    for kind, icon in parametric._KIND_ICON.items():
+        refs["kind:" + kind] = icon
+
+    missing = sorted("%s -> %s" % (k, v) for k, v in refs.items()
+                     if not os.path.exists(os.path.join(res, v)))
+    assert not missing, "icon file(s) do not exist: %s" % "; ".join(missing)
+    out("  every_icon_reference_resolves OK  (%d refs)" % len(refs))
 
 
 def test_feature_status_reports_every_outcome():
