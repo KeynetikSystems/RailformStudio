@@ -28,7 +28,9 @@ jobs:
           chmod +x FreeCAD.AppImage
           ./FreeCAD.AppImage --appimage-extract > /dev/null
           echo "$PWD/squashfs-root/usr/bin" >> "$GITHUB_PATH"
-          freecadcmd --version
+          # GITHUB_PATH only takes effect from the NEXT step, so verify
+          # with the full path here (bare `freecadcmd` is a 127 in-step).
+          "$PWD/squashfs-root/usr/bin/freecadcmd" --version
 
       # Each suite exits nonzero on failure (test_core/test_panel_logic
       # count failures and sys.exit(1); test_provider_chains exits 1;
