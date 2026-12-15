@@ -126,6 +126,247 @@ def _notify_overlay_unavailable(panel, feature_name, exc):
 # ---------------------------------------------------------------------- #
 # Signal-safe recompute / gui-update helpers.
 # ---------------------------------------------------------------------- #
+class _BusyCursor(object):
+    """Context manager: wait cursor for the duration of a synchronous
+    heavy operation (mesh fit, HLR export, seam sampling, ...), so a
+    multi-hundred-ms handler at least LOOKS busy instead of frozen.
+    Best-effort: any Qt failure degrades to a no-op."""
+
+    def __enter__(self):
+        try:
+            from PySide import QtCore, QtGui
+            QtGui.QApplication.setOverrideCursor(
+                QtGui.QCursor(QtCore.Qt.WaitCursor))
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            from PySide import QtGui
+            QtGui.QApplication.restoreOverrideCursor()
+        except Exception:
+            pass
+        return False
+
+
+class _SelectionWatcher(object):
+    """Live viewport-selection -> panel bridge (SW/NX-style selection boxes).
+
+    FreeCAD's SelectionObserver API (`addObserver` on newer builds,
+    `addSelectionObserver` on others) calls `addSelection(*args)` on the
+    observer whenever the user picks something in the 3D view -- the
+    callback signatures vary by version, hence `*args` everywhere. On a
+    selection change we invoke the panel's current "live target": the
+    focused `_CurveGroup` (its `_add_selected`) or a slot-assign closure
+    a panel registered when its slot button was last clicked. Panels
+    without an active target simply ignore selection changes. Attached
+    lazily by `_CurveGroup`/slot panels, detached on panel close.
+    """
+
+    def __init__(self, panel):
+        self.panel = panel
+        self._attached_via = None
+
+    def attach(self):
+        if self._attached_via is not None:
+            return True
+        try:
+            sel = _ensure_freecadgui().Selection
+        except Exception:
+            return False
+        for name in ("addObserver", "addSelectionObserver"):
+            add = getattr(sel, name, None)
+            if add is None:
+                continue
+            try:
+                add(self)
+            except Exception:
+                continue
+            self._attached_via = name
+            return True
+        return False
+
+    def detach(self):
+        if self._attached_via is None:
+            return
+        try:
+            sel = _ensure_freecadgui().Selection
+            remove = getattr(sel, "removeObserver", None) or \
+                getattr(sel, "removeSelectionObserver", None)
+            if remove is not None:
+                remove(self)
+        except Exception:
+            pass
+        self._attached_via = None
+
+    # -- FreeCAD observer callbacks (signatures vary; accept anything) -- #
+    def addSelection(self, *args):
+        self._on_selection_changed()
+
+    def removeSelection(self, *args):
+        pass
+
+    def clearSelection(self, *args):
+        pass
+
+    def setPreselect(self, *args):
+        pass
+
+    def removePreselect(self, *args):
+        pass
+
+    def _on_selection_changed(self):
+        target = getattr(self.panel, "_live_selection_target", None)
+        if target is None:
+            group = getattr(self.panel, "_active_curve_group", None)
+            target = getattr(group, "_add_selected", None)
+        if target is None:
+            return
+        try:
+            target()
+        except Exception as exc:
+            try:
+                FreeCAD.Console.PrintWarning(
+                    "Railform: live selection fill failed (%s)\n" % exc)
+            except Exception:
+                pass
+
+
+def _start_selection_watch(panel):
+    """Attach (once) the panel's selection watcher; returns it or None.
+    Safe no-op when the running FreeCAD build has no observer API."""
+    watcher = getattr(panel, "_selection_watcher", None)
+    if watcher is None:
+        watcher = _SelectionWatcher(panel)
+        panel._selection_watcher = watcher
+    attached = watcher.attach()
+    _start_doc_observe(panel)  # external property-edit sync, same lifecycle
+    return watcher if attached else None
+
+
+def _stop_selection_watch(panel):
+    watcher = getattr(panel, "_selection_watcher", None)
+    if watcher is not None:
+        watcher.detach()
+    _stop_doc_observe(panel)
+
+
+# ---------------------------------------------------------------------- #
+# Panel preferences (FreeCAD.ParamGet, same pattern as snapsettings.py /
+# toolshelf.py): Live-preview state, collapsible-group state, and --
+# for CREATING panels only -- last-used numeric property values, so a
+# panel reopens the way the user left it (SW/NX remember-last-values).
+# ---------------------------------------------------------------------- #
+_PANEL_PARAMS_PATH = "User parameter:BaseApp/RailformStudio/Panels"
+
+# Numeric properties worth remembering across panel opens.
+_PREF_NUMERIC_PROPS = (
+    "Samples", "Scale", "GridU", "GridV", "MaxDegree", "Tolerance",
+    "Thickness", "Distance", "RailSamples", "ProfileSamples", "Radius",
+)
+
+
+def _panel_params():
+    try:
+        return FreeCAD.ParamGet(_PANEL_PARAMS_PATH)
+    except Exception:
+        return None
+
+
+def _pref_bool(key, default):
+    params = _panel_params()
+    if params is None:
+        return default
+    try:
+        return bool(params.GetBool(key, bool(default)))
+    except Exception:
+        return default
+
+
+def _pref_set_bool(key, value):
+    params = _panel_params()
+    if params is not None:
+        try:
+            params.SetBool(key, bool(value))
+        except Exception:
+            pass
+
+
+class _PanelDocObserver(object):
+    """Document observer for EXTERNAL property edits: when the panel's
+    object changes via the property editor / tree / another tool while
+    the panel is open, sync the panel widgets from the object (instead
+    of leaving stale values that overwrite the external edit on the
+    next tick). Callback signatures vary by FreeCAD version (*args).
+    Attached lazily alongside the selection watcher, detached on close."""
+
+    def __init__(self, panel):
+        self.panel = panel
+        self._attached = False
+
+    def attach(self):
+        if self._attached:
+            return True
+        add = getattr(FreeCAD, "addDocumentObserver", None)
+        if add is None:
+            return False
+        try:
+            add(self)
+        except Exception:
+            return False
+        self._attached = True
+        return True
+
+    def detach(self):
+        if not self._attached:
+            return
+        remove = getattr(FreeCAD, "removeDocumentObserver", None)
+        if remove is not None:
+            try:
+                remove(self)
+            except Exception:
+                pass
+        self._attached = False
+
+    def slotChangedObject(self, *args):
+        # (doc, obj, prop) on current builds; be permissive.
+        obj = None
+        for a in args:
+            if a is getattr(self.panel, "obj", None):
+                obj = a
+                break
+        if obj is None:
+            return
+        if getattr(self.panel, "_syncing_external", False):
+            return
+        sync = getattr(self.panel, "_sync_external_state", None)
+        if sync is None:
+            return
+        try:
+            sync()
+        except Exception as exc:
+            try:
+                FreeCAD.Console.PrintWarning(
+                    "Railform: external-change sync failed (%s)\n" % exc)
+            except Exception:
+                pass
+
+
+def _start_doc_observe(panel):
+    observer = getattr(panel, "_doc_observer", None)
+    if observer is None:
+        observer = _PanelDocObserver(panel)
+        panel._doc_observer = observer
+    return observer if observer.attach() else None
+
+
+def _stop_doc_observe(panel):
+    observer = getattr(panel, "_doc_observer", None)
+    if observer is not None:
+        observer.detach()
+
+
 class _RecomputeGuard(object):
     """Mixin for task panels: re-entrancy-guarded recompute +
     a COALESCED, DEFERRED FreeCADGui.updateGui().
@@ -141,27 +382,258 @@ class _RecomputeGuard(object):
     half-finished recompute gets pushed while the renderer still holds
     it = native access violation).
 
-    Two defences, shared by every panel:
+    Defences, shared by every panel:
     * _recompute_obj()      -- a re-entrant call while one recompute is
-      already on the stack is skipped (the pending property write has
-      already landed; the newest state gets the next tick's recompute).
+      already on the stack is dropped, BUT remembered: once the outer
+      recompute unwinds, one follow-up recompute runs against the newest
+      property state (before, the dropped call was simply lost until the
+      next widget event).
     * _defer_gui_update()   -- the event pump moves to a zero-shot Qt
       timer tick, coalesced: any burst of _set calls inside one handler
       schedules exactly ONE redraw after the stack unwinds.
+    * _schedule_recompute() -- widget bursts (slider drags, stepper
+      clicks, typed spin values) are debounced behind a restartable
+      ~150 ms timer: every _set RESTARTS the timer, so a drag produces
+      ONE recompute when it settles instead of one full OCCT build per
+      tick. Discrete commits (enum/checkbox/button handlers) call
+      recompute() directly and stay immediate. This is the piece that
+      makes expensive panels (Gordon/Match/BlendSurf at 100-500 ms per
+      build) feel responsive: the UI thread is never blocked for N
+      queued builds, only for the final one.
     """
 
     _recompute_depth = 0
     _gui_update_scheduled = False
+    _pending_recompute = False
+    _debounce_ms = 150
 
     def _recompute_obj(self):
-        """self.obj.recompute(); nested (re-entrant) calls are no-ops."""
-        if self._recompute_depth:
+        """self.obj.recompute(); nested (re-entrant) calls are coalesced
+        into ONE follow-up recompute after the outer one unwinds."""
+        if getattr(self, "obj", None) is None:
             return
-        self._recompute_depth += 1
+        if self._recompute_depth:
+            self._pending_recompute = True
+            return
+        while True:
+            self._pending_recompute = False
+            self._recompute_depth += 1
+            try:
+                self.obj.recompute()
+            finally:
+                self._recompute_depth -= 1
+            if not self._pending_recompute:
+                break
+
+    # ---- debounced recompute (widget bursts) -------------------------- #
+    def _ensure_debounce_timer(self):
+        timer = getattr(self, "_debounce_timer", None)
+        if timer is not None:
+            return timer
         try:
-            self.obj.recompute()
+            from PySide import QtCore
+            timer = QtCore.QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._on_debounce_timeout)
+        except Exception:
+            return None
+        self._debounce_timer = timer
+        return timer
+
+    def _on_debounce_timeout(self):
+        self.recompute()
+
+    _preview_delay_ms = 60
+
+    def _schedule_recompute(self, delay_ms=None):
+        """Coalesce a burst of widget-driven recomputes into one, fired
+        `delay_ms` (default _debounce_ms) after the LAST call. Falls
+        back to an immediate recompute when Qt timers are unavailable
+        (headless/mocked environments). Panels opting into coarse
+        preview (`_supports_coarse_preview`) also get a cheap preview
+        build ~60 ms into the burst, so a drag shows approximate
+        geometry immediately instead of a frozen shape."""
+        timer = self._ensure_debounce_timer()
+        if timer is None:
+            self.recompute()
+            return
+        timer.start(self._debounce_ms if delay_ms is None else delay_ms)
+        self._schedule_coarse_preview()
+
+    def _schedule_coarse_preview(self):
+        if not getattr(self, "_supports_coarse_preview", False):
+            return
+        if getattr(self, "_preview_scheduled", False):
+            return
+        self._preview_scheduled = True
+
+        def _tick():
+            self._preview_scheduled = False
+            timer = getattr(self, "_debounce_timer", None)
+            if timer is None:
+                return
+            try:
+                if not timer.isActive():
+                    return  # exact build already settled -- no preview needed
+            except Exception:
+                pass
+            self._build_coarse_preview()
+
+        try:
+            from PySide import QtCore
+            QtCore.QTimer.singleShot(self._preview_delay_ms, _tick)
+        except Exception:
+            self._preview_scheduled = False
+
+    def _build_coarse_preview(self):
+        """Build the object with its FP's coarse-preview sampling (the
+        Proxy `_preview` flag caps Samples/RailSamples/... inside
+        execute()) and show it. The debounced exact build replaces it
+        when the burst settles; status readouts are NOT refreshed from
+        the coarse shape. No-op without a Proxy/preview-capable FP."""
+        proxy = getattr(getattr(self, "obj", None), "Proxy", None)
+        if proxy is None:
+            return
+        try:
+            proxy._preview = True
+            self._recompute_obj()
+            self._defer_gui_update()
+        except Exception:
+            pass
         finally:
-            self._recompute_depth -= 1
+            try:
+                proxy._preview = False
+            except Exception:
+                pass
+
+    def _stop_debounce_timer(self):
+        timer = getattr(self, "_debounce_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _wire_live_checkbox(self, cb, pref_key=None):
+        """Connect a 'Live preview' checkbox so re-checking it flushes a
+        recompute immediately (several panels created the checkbox but
+        never connected it, leaving a stale shape until the next edit).
+        With pref_key, the checked state is restored from / saved to
+        panel preferences. Returns the checkbox for chaining."""
+        if pref_key:
+            try:
+                cb.setChecked(_pref_bool("Live/" + pref_key, cb.isChecked()))
+            except Exception:
+                pass
+
+        def _on_checked(on):
+            if pref_key:
+                _pref_set_bool("Live/" + pref_key, bool(on))
+            if on:
+                self.recompute()
+        cb.toggled.connect(_on_checked)
+        return cb
+
+    # ---- external-change sync (property editor / tree edits) --------- #
+    def _register_binding(self, prop, sync_fn):
+        """Register a widget sync: sync_fn(obj_value) sets the widget
+        (signals blocked by the caller in panel helpers) from the
+        object's property. Used by _sync_external_state when the
+        document observer reports an external edit."""
+        bindings = getattr(self, "_widget_bindings", None)
+        if bindings is None:
+            bindings = []
+            self._widget_bindings = bindings
+        bindings.append((prop, sync_fn))
+
+    def _sync_external_state(self):
+        """Refresh widgets/clurve-groups from obj after an external
+        property change (document observer). Values equal to the
+        widgets' current ones are skipped cheaply by the panel
+        helpers' own sync functions; the _syncing_external flag stops
+        any echo loop through the observer."""
+        if getattr(self, "_syncing_external", False):
+            return
+        obj = getattr(self, "obj", None)
+        if obj is None:
+            return
+        self._syncing_external = True
+        try:
+            for prop, sync_fn in getattr(self, "_widget_bindings", []) or []:
+                try:
+                    sync_fn(getattr(obj, prop, None))
+                except Exception:
+                    pass
+            groups = list(getattr(self, "groups", []) or [])
+            for attr in ("profiles", "rails"):
+                g = getattr(self, attr, None)
+                if g is not None and g not in groups:
+                    groups.append(g)
+            for g in groups:
+                try:
+                    objs = list(getattr(obj, g.prop, []) or [])
+                except Exception:
+                    continue
+                if objs != list(getattr(g, "objs", []) or []):
+                    g.objs = objs
+                    try:
+                        g._refresh()
+                    except Exception:
+                        pass
+            try:
+                self._update_status()
+            except Exception:
+                pass
+        finally:
+            self._syncing_external = False
+
+    # ---- NX-style Apply (commit segment, panel stays open) draws ---- #
+    def _add_apply_button(self, layout):
+        """Add an 'Apply' button: commits the current transaction
+        segment and starts a fresh one WITHOUT closing the panel
+        (NX Apply semantics; FreeCAD's standard buttons have no Apply,
+        so panels opt in explicitly). Returns the button."""
+        QtWidgets = _get_qt_widgets()
+        btn = QtWidgets.QPushButton("Apply")
+        btn.setToolTip("Apply changes and keep this panel open "
+                       "(commits progress; Cancel afterwards only "
+                       "undoes changes made after the last Apply)")
+        btn.clicked.connect(self._apply_keep_open)
+        layout.addWidget(btn)
+        return btn
+
+    def _apply_keep_open(self, *_args):
+        """Settle the current state with an exact recompute (preview
+        flag cleared by recompute()), commit the transaction segment,
+        and open a fresh one so editing can continue in this panel."""
+        self._stop_debounce_timer()
+        try:
+            self.recompute()
+        except Exception:
+            pass
+        doc = getattr(self, "doc", None)
+        if doc is None:
+            return False
+        try:
+            doc.commitTransaction()
+        except Exception as exc:
+            try:
+                FreeCAD.Console.PrintWarning(
+                    "Railform: Apply commit failed (%s)\n" % exc)
+            except Exception:
+                pass
+            return False
+        try:
+            doc.openTransaction(
+                getattr(self, "_transaction_title", None) or "Railform edit")
+        except Exception:
+            pass
+        self.creating = False
+        # CurvePanel counts per-pick transactions for its abort-undo
+        # path; applied picks are committed now, so restart the count.
+        if hasattr(self, "_pick_count"):
+            self._pick_count = 0
+        return True
 
     # ---- canonical live-preview recompute ------------------------------- #
     def recompute(self, *args, **kwargs):
@@ -188,6 +660,14 @@ class _RecomputeGuard(object):
             spinbox is emitting on every keystroke).
         """
         gui = kwargs.get("gui", True)
+        # An explicit recompute supersedes any pending debounced one.
+        self._stop_debounce_timer()
+        try:
+            proxy = getattr(getattr(self, "obj", None), "Proxy", None)
+            if proxy is not None:
+                proxy._preview = False  # exact build, never coarse
+        except Exception:
+            pass
         if self._live_preview_on():
             try:
                 self._recompute_obj()
@@ -237,12 +717,35 @@ class _RecomputeGuard(object):
         """Hook: refresh this panel's readiness/status line. No-op by
         default; panels with a status label override it."""
 
-    def _set(self, name, value):
+    def _set(self, name, value, immediate=False):
         """Widget -> property -> recompute, the one write path for every
         panel. Override (calling super()) only to react to a specific
-        property before recomputing (see MirrorPanel's plane pick mode)."""
+        property before recomputing (see MirrorPanel's plane pick mode).
+
+        Debounced by default: a burst of _set calls (slider drag, spinbox
+        stepping/typing) coalesces into ONE recompute ~150 ms after the
+        last call. Pass immediate=True for discrete commits (enum picks,
+        checkboxes) that should rebuild right away."""
         setattr(self.obj, name, value)
-        self.recompute()
+        if getattr(self, "creating", False) and name in _PREF_NUMERIC_PROPS \
+                and isinstance(value, (int, float)) \
+                and not isinstance(value, bool):
+            params = _panel_params()
+            if params is not None:
+                key = "%s/%s" % (getattr(self, "_pref_namespace", None)
+                                 or type(self).__name__, name)
+                try:
+                    if isinstance(value, int):
+                        params.SetInt(key, int(value))
+                    else:
+                        params.SetFloat(key, float(value))
+                except Exception:
+                    pass
+        if immediate:
+            self._stop_debounce_timer()
+            self.recompute()
+        else:
+            self._schedule_recompute()
 
     def _defer_gui_update(self):
         """Schedule ONE coalesced FreeCADGui.updateGui() on a zero-shot Qt
@@ -304,11 +807,40 @@ class _EditPanelBase(_RecomputeGuard):
         _ensure_freecadgui()
         self.doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
         self.creating = edit_obj is None
+        self._transaction_title = title
         self.doc.openTransaction(title)
         self.obj = edit_obj if edit_obj is not None else factory()
+        if self.creating and self.obj is not None:
+            self._apply_saved_panel_prefs()
+
+    def _apply_saved_panel_prefs(self):
+        """Restore last-used numeric values (creating panels only --
+        editing an existing object must show ITS values, not prefs)."""
+        params = _panel_params()
+        if params is None:
+            return
+        ns = getattr(self, "_pref_namespace", None) or type(self).__name__
+        for prop in _PREF_NUMERIC_PROPS:
+            try:
+                if prop not in self.obj.PropertiesList:
+                    continue
+                tid = self.obj.getTypeIdOfProperty(prop)
+                key = "%s/%s" % (ns, prop)
+                if tid in ("App::PropertyInteger",
+                           "App::PropertyIntegerConstraint"):
+                    v = params.GetInt(key, -1)
+                    if v >= 0:
+                        setattr(self.obj, prop, v)
+                elif tid == "App::PropertyFloat":
+                    v = params.GetFloat(key, float("nan"))
+                    if v == v:  # not NaN -> a value was stored
+                        setattr(self.obj, prop, float(v))
+            except Exception:
+                pass
 
     def accept(self):
         """Accept changes and close dialog."""
+        self._stop_debounce_timer()
         try:
             self._pre_accept()
         except Exception as exc:
@@ -328,6 +860,7 @@ class _EditPanelBase(_RecomputeGuard):
 
     def reject(self):
         """Reject changes and close dialog."""
+        self._stop_debounce_timer()
         try:
             self._pre_reject()
         except Exception as exc:
@@ -370,6 +903,8 @@ class _EditPanelBase(_RecomputeGuard):
 
     def _close(self):
         """Close the dialog."""
+        self._stop_debounce_timer()
+        _stop_selection_watch(self)
         try:
             _ensure_freecadgui()
             FreeCADGui.Control.closeDialog()
@@ -388,13 +923,16 @@ class _EditPanelBase(_RecomputeGuard):
 # "name 'QtWidgets' is not defined". Call sites are unaffected --
 # `_CollapsibleGroup("Advanced")` etc. work exactly as before.
 
-def _CollapsibleGroup(title, collapsed=True):
+def _CollapsibleGroup(title, collapsed=True, pref_key=None):
     """A checkable group box whose content area collapses on toggle.
 
     Usage: g = _CollapsibleGroup("Advanced"); g.content_layout.addWidget(...)
     Returns the QGroupBox with a `.content_layout` attribute.
+    With pref_key, the expanded/collapsed state persists across sessions.
     """
     QtWidgets = _get_qt_widgets()
+    if pref_key:
+        collapsed = not _pref_bool("Group/" + pref_key, not collapsed)
     box = QtWidgets.QGroupBox(title)
     box.setCheckable(True)
     box.setChecked(not collapsed)
@@ -407,6 +945,9 @@ def _CollapsibleGroup(title, collapsed=True):
     main.setContentsMargins(0, 0, 0, 0)
     main.addWidget(inner)
     box.toggled.connect(inner.setVisible)
+    if pref_key:
+        box.toggled.connect(
+            lambda on, k=pref_key: _pref_set_bool("Group/" + k, bool(on)))
     inner.setVisible(not collapsed)
     box.content_layout = layout
     return box
@@ -607,7 +1148,8 @@ class _ReportPanelBase(_RecomputeGuard):
 
     def getStandardButtons(self):
         QtWidgets = _get_qt_widgets()
-        return int(QtWidgets.QDialogButtonBox.Close)
+        btns = QtWidgets.QDialogButtonBox.Close
+        return int(getattr(btns, "value", btns))  # PySide6 flag enum
 
     def accept(self):
         self._close()
@@ -618,6 +1160,8 @@ class _ReportPanelBase(_RecomputeGuard):
         return True
 
     def _close(self):
+        self._stop_debounce_timer()
+        _stop_selection_watch(self)
         try:
             _ensure_freecadgui()
             FreeCADGui.Control.closeDialog()
@@ -662,10 +1206,17 @@ class _CurveGroup(object):
             QtWidgets.QAbstractItemView.ExtendedSelection)
         self.list.setMaximumHeight(120)
         lay.addWidget(self.list)
+        # Live selection: clicking into this group makes it the panel's
+        # active selection target, and starts the watcher (once) so
+        # subsequent viewport picks append here without re-clicking
+        # "Add selected" (SW/NX selection-box behaviour).
+        self.list.clicked.connect(self._activate)
+        self.list.itemSelectionChanged.connect(self._activate)
 
         btn_row = QtWidgets.QHBoxLayout()
         add_btn = QtWidgets.QPushButton("Add selected")
         add_btn.clicked.connect(self._add_selected)
+        add_btn.clicked.connect(self._activate)
         rm_btn = QtWidgets.QPushButton("Remove")
         rm_btn.clicked.connect(self._remove_selected)
         btn_row.addWidget(add_btn)
@@ -688,13 +1239,26 @@ class _CurveGroup(object):
         for o in self.objs:
             self.list.addItem(getattr(o, "Label", getattr(o, "Name", "?")))
 
-    def _commit(self):
+    def _activate(self, *_args):
+        """Make this group the panel's live-selection target and ensure
+        the selection watcher is attached (idempotent)."""
+        try:
+            self.panel._active_curve_group = self
+            self.panel._live_selection_target = None
+        except Exception:
+            pass
+        _start_selection_watch(self.panel)
+
+    def _commit(self, recompute=True):
+        """Write objs to the link-list property. recompute=False batches
+        several group writes (e.g. panel-open prefill) behind ONE
+        recompute by the caller instead of one full build per group."""
         try:
             setattr(self.panel.obj, self.prop, self.objs)
         except Exception as exc:
             FreeCAD.Console.PrintWarning(
                 "Railform: could not set %s (%s)\n" % (self.prop, exc))
-        if hasattr(self.panel, "recompute"):
+        if recompute and hasattr(self.panel, "recompute"):
             self.panel.recompute()
 
     def _add_selected(self):

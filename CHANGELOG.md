@@ -10,6 +10,59 @@ fresh `Unreleased` section above it.
 
 ## Unreleased
 
+### Fixed (panel lag: debounced recomputes, no duplicate builds, dead panels repaired)
+- **Widget-driven recomputes are now debounced.** `_RecomputeGuard._set`
+  used to run a full synchronous OCCT build per widget tick (the guard
+  only coalesced the *redraw*), so a slider drag or spinbox typing queued
+  dozens of 100-500 ms builds (measured headless: Gordon ~130 ms, BlendSurf
+  G2 ~290 ms, Match ~500 ms per build) on the UI thread. `_set` now writes
+  the property immediately but coalesces the rebuild behind a restartable
+  150 ms timer (`_schedule_recompute`); discrete commits (enum/checkbox)
+  pass `immediate=True`. Accept still settles synchronously. Dropped
+  re-entrant recomputes now schedule the follow-up build the docstring
+  always promised instead of being lost.
+- **Spinboxes no longer fire per keystroke** (`setKeyboardTracking(False)`
+  on the generic panel spin helpers, Blend/BlendSurf/Mesh/HiddenLine/Mirror
+  spins, Sketch3D row/bulge/offset spins, curvature-scale spin -- only
+  `_CoordSpin` had it before). CurvePanel's Bezier pen-drag and the
+  CornerFillet/Surface/Bezier-handle editors in `editmode`, plus NURBS
+  Push/Pull, now coalesce their per-mouse-move recomputes the same way.
+- **No more duplicate geometry per tick:** the Match panel no longer
+  re-runs the entire match (~500 ms) a second time just to fill its
+  diagnostic label (it reads `MatchMethod`/`MatchGrade`, which `execute()`
+  already recorded); panel-open prefill batches group writes behind ONE
+  recompute instead of 2-3; `ShowInputs` toggles are view-only (no rebuild);
+  Loft's Degree slider is disabled while guide rails are present (the rail
+  sweep ignores `MaxDegree`); CurvePanel multi-CV transforms and symmetric
+  spin edits recompute once; Sketch3D `accept()` does one object recompute
+  instead of two full-document recomputes; Sketch3D's solver diagnostics
+  (two solver passes per keystroke) are debounced behind the light status
+  update.
+- **Live selection:** a `SelectionObserver` watcher fills the focused
+  `_CurveGroup` / last-clicked slot panel (BlendSurf, TrimByIntersection,
+  Blend, Boolean, Mesh, HiddenLine, Mirror, Shell, Offset, SurfaceReview)
+  from viewport picks, SW/NX selection-box style -- no more reselect +
+  re-click "Add selected" per input. Live-preview checkboxes that were
+  created but never connected (Surface/Loft/Offset/Shell) are wired, and
+  BlendSurfPanel/BlendPanel finally have one.
+- **Busy cursor** on the synchronous heavy one-shots (Stitch, rail import,
+  surface review, SVG export) instead of a silent freeze.
+- **Dead panels repaired** (all verified constructing in a live GUI):
+  `BooleanFP`, `MeshToSurfaceFP`, `HiddenLineDrawingFP`,
+  `TrimByIntersectionFP` and `BlendCurveFP` did not exist, so their panels
+  raised `KeyError` at construction; BlendPanel additionally used an
+  unset `self._lay`. Match's panel Samples/Scale spins set properties the
+  FP never declared (AttributeError, and `execute()` hardcoded n=24) --
+  `MatchSurfaceFP` now declares both and honors them. Command routing:
+  `RFS_Sweep2Rail`/`RFS_MatchSurf` pointed at nonexistent kinds
+  (`Sweep`/`Match`); `RFS_Offset`/`RFS_Thicken`/`RFS_Shell`/
+  `RFS_BlendSurfClosed`/`RFS_TrimByIntersection`/`RFS_StitchShell` routed
+  through generic `SurfacePanel` kinds that don't exist -- they now open
+  their dedicated panels. `NURBSPushPullPanel`'s local selection helper
+  (missing `self`) and its drag handlers overwriting the abort backup
+  poles are fixed. Close-only `getStandardButtons` no longer raises
+  `TypeError` on PySide6 flag enums.
+
 ### Added (recompute outcome reporting: a failed feature is now visible)
 - Every feature (`Loft`, `Gordon`, `Coons`, `Sweep`, `SweepN`, `Fill`,
   `Match`, `Offset`, `Thicken`, `Shell`, `ExtendSurf`, `BlendSurf`,

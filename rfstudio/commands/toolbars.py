@@ -13,7 +13,7 @@ TOOLBARS = [
     ("Railform Draw",    ["RFS_DrawInterp", "RFS_DrawControl", "RFS_DrawApprox",
                           "RFS_DrawPolyline", "RFS_DrawBezier", "RFS_DrawBlend",
                           "RFS_FilletPolyline", "RFS_JoinCurve", "RFS_DrawFreehand",
-                          "RFS_Sketch3D", "RFS_TagProfile", "RFS_TagRail"]),
+                          "RFS_Sketch3D", "RFS_LawCurve", "RFS_TagProfile", "RFS_TagRail"]),
     ("Railform Surface", ["RFS_Loft", "RFS_Gordon", "RFS_Coons",
                           "RFS_MultiLoft", "RFS_Sweep2Rail", "RFS_SweepN", "RFS_Fill",
                           "RFS_MatchSurf", "RFS_BlendSurf",

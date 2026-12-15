@@ -14,7 +14,7 @@ try:                                  # Qt5/PySide2: widgets are separate
 except Exception:                     # older shim: widgets live in QtGui
     QtWidgets = QtGui
 
-from rfstudio.panel_base import _std_buttons
+from rfstudio.panel_base import _std_buttons, _BusyCursor
 from rfstudio import groups
 
 
@@ -45,6 +45,10 @@ class ImportRailsPanel(object):
         return _std_buttons()
 
     def accept(self):
+        with _BusyCursor():
+            self._accept_inner()
+
+    def _accept_inner(self):
         import json
         path = self.path.text().strip()
         if path:

@@ -13,7 +13,8 @@ try:
 except Exception:
     QtWidgets = QtGui
 
-from rfstudio.panel_base import _EditPanelBase, _notify_overlay_unavailable
+from rfstudio.panel_base import (_EditPanelBase, _notify_overlay_unavailable,
+                                 _selected_objects)
 
 try:
     import pivy.coin as coin
@@ -50,6 +51,7 @@ class NURBSPushPullPanel(_EditPanelBase):
     # ------------------------------------------------------------------ #
     def accept(self):
         """User clicked OK – keep changes."""
+        self._stop_debounce_timer()
         try:
             self._pre_accept()
         except Exception as exc:
@@ -71,6 +73,7 @@ class NURBSPushPullPanel(_EditPanelBase):
 
     def reject(self):
         """User clicked Cancel – revert changes."""
+        self._stop_debounce_timer()
         try:
             self._pre_reject()
         except Exception as exc:
@@ -137,6 +140,11 @@ class NURBSPushPullPanel(_EditPanelBase):
 
         self.obj = obj
         self._backup_poles()
+        # Working copy mutated by drags; _orig_poles stays the abort
+        # snapshot (the drag callbacks used to overwrite _orig_poles
+        # itself, so Cancel could never restore anything).
+        import copy as _copy
+        self._current_poles = _copy.deepcopy(self._orig_poles)
 
         # Add simple UI
         self.form = QtGui.QWidget()
@@ -153,12 +161,9 @@ class NURBSPushPullPanel(_EditPanelBase):
         # Setup Coin draggers
         self._add_draggers()
 
-    # ------------------------------------------------------------------ #
-    # Helpers for selection (copied from panel_base)
-    # ------------------------------------------------------------------ #
-    def _selected_objects():
-        return list(FreeCADGui.Selection.getSelection())
-
+    # (Selection comes from panel_base._selected_objects -- the local
+    # copy that used to live here was defined without `self`, so calling
+    # it as a bare name raised NameError.)
     # ------------------------------------------------------------------ #
     # Pole backup / restore
     # ------------------------------------------------------------------ #
@@ -281,14 +286,13 @@ class NURBSPushPullPanel(_EditPanelBase):
                         nl = (info['init_local'][0] + local_delta_vec.X(),
                               info['init_local'][1] + local_delta_vec.Y(),
                               info['init_local'][2] + local_delta_vec.Z())
-                        # update stored poles
+                        # update stored poles (working copy, not backup)
                         if self._is_surface:
-                            # update copy
-                            row = list(self._orig_poles[info['i']])  # copy
+                            row = list(self._current_poles[info['i']])
                             row[info['j']] = nl
-                            self._orig_poles[info['i']] = row
+                            self._current_poles[info['i']] = row
                         else:
-                            self._orig_poles[info['i']] = nl
+                            self._current_poles[info['i']] = nl
                         # rebuild shape poles and apply
                         self._apply_poles()
                     return cb
@@ -339,30 +343,40 @@ class NURBSPushPullPanel(_EditPanelBase):
                     nl = (info['init_local'][0] + local_delta_vec.X(),
                           info['init_local'][1] + local_delta_vec.Y(),
                           info['init_local'][2] + local_delta_vec.Z())
-                    self._orig_poles[info['idx']] = nl
+                    self._current_poles[info['idx']] = nl
                     self._apply_poles()
                 return cb
             dragger.valueChanged.connect(make_cb(info))
 
     def _apply_poles(self):
-        """Apply current self._orig_poles to the object's shape."""
+        """Apply the working poles to the object's shape."""
         if not HAS_OCC:
             return
+        poles = getattr(self, "_current_poles", None) or self._orig_poles
         shape = self.obj.Shape
         if self._is_surface:
             new_poles = TColgp_Array2OfPnt(1, self._u_poles, 1, self._v_poles)
             for i in range(self._u_poles):
                 for j in range(self._v_poles):
-                    x, y, z = self._orig_poles[i][j]
+                    x, y, z = poles[i][j]
                     new_poles.SetValue(i+1, j+1, gp_Pnt(x, y, z))
             shape.poles = new_poles
         else:
             new_poles = TColgp_Array1OfPnt(1, self._u_poles)
             for i in range(self._u_poles):
-                x, y, z = self._orig_poles[i]
+                x, y, z = poles[i]
                 new_poles.SetValue(i+1, gp_Pnt(x, y, z))
             shape.Poles = new_poles
-        self.obj.recompute()
+        # Debounced: draggers emit per mouse-move; a full recompute per
+        # emission blocked the drag. The pole write above is already on
+        # the shape; touch the view now, settle the recompute after.
+        try:
+            vobj = getattr(self.obj, "ViewObject", None)
+            if vobj is not None:
+                vobj.touch()
+        except Exception:
+            pass
+        self._schedule_recompute()
 
     def _remove_draggers(self):
         if self._pivot:

@@ -21,7 +21,8 @@ except Exception:                     # older shim: widgets live in QtGui
     QtWidgets = QtGui
 
 from rfstudio import panel_logic
-from rfstudio.panel_base import _ReportPanelBase, _selected_faces
+from rfstudio.panel_base import (_ReportPanelBase, _selected_faces,
+                                 _BusyCursor, _start_selection_watch)
 
 
 class SurfaceReviewPanel(_ReportPanelBase):
@@ -97,6 +98,10 @@ class SurfaceReviewPanel(_ReportPanelBase):
         return panel_logic.infer_pull_direction(normals)
 
     def _assign(self):
+        # Live selection: viewport picks refresh the source faces
+        # without re-clicking "Set source from selection".
+        self._live_selection_target = self._assign
+        _start_selection_watch(self)
         faces = _selected_faces()
         if faces:
             self.faces = [f[0] for f in faces]
@@ -119,6 +124,10 @@ class SurfaceReviewPanel(_ReportPanelBase):
         return tuple(sb.value() for sb in self._pull_spins)
 
     def _run(self):
+        with _BusyCursor():
+            self._run_inner()
+
+    def _run_inner(self):
         if not getattr(self, "faces", None):
             self.faces = []
             faces = _selected_faces()

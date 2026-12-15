@@ -31,6 +31,7 @@ from rfstudio.panel_base import (  # noqa: F401
     _CurveGroup, _EditPanelBase, _ReportPanelBase,
 )
 from rfstudio.panel_curve import _CoordSpin, CurvePanel, BlendPanel  # noqa: F401
+from rfstudio.panel_lawcurve import LawCurvePanel  # noqa: F401
 from rfstudio.panel_surface import (  # noqa: F401
     SurfacePanel, LoftPanel, OffsetThickenPanel, ShellPanel, BlendSurfPanel,
     StitchShellPanel, PolylineFilletPanel,

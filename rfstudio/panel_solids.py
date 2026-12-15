@@ -31,7 +31,7 @@ except Exception:                     # older shim: widgets live in QtGui
 
 from rfstudio import parametric
 from rfstudio.panel_base import _EditPanelBase, _selected_objects, \
-    drop_callbacks
+    drop_callbacks, _BusyCursor, _start_selection_watch
 from rfstudio import gizmo
 
 
@@ -92,7 +92,8 @@ class BooleanPanel(_EditPanelBase):
         if self.creating:
             cur_op = operation
         self.op.setCurrentText(cur_op)
-        self.op.currentTextChanged.connect(lambda v: self._set("Operation", v))
+        self.op.currentTextChanged.connect(
+            lambda v: self._set("Operation", v, immediate=True))
         op_row.addWidget(self.op)
         lay.addLayout(op_row)
         if self.creating:
@@ -101,7 +102,8 @@ class BooleanPanel(_EditPanelBase):
         self.refine = QtWidgets.QCheckBox(
             "Refine (remove redundant coincident-face splitters)")
         self.refine.setChecked(bool(self.obj.Refine))
-        self.refine.toggled.connect(lambda v: self._set("Refine", v))
+        self.refine.toggled.connect(
+            lambda v: self._set("Refine", v, immediate=True))
         lay.addWidget(self.refine)
 
         self._status = QtWidgets.QLabel("")
@@ -134,6 +136,8 @@ class BooleanPanel(_EditPanelBase):
         return ", ".join(o.Label for o in links) if links else "(none)"
 
     def _assign_base(self):
+        self._live_selection_target = self._assign_base
+        _start_selection_watch(self)
         sel = [o for o in _selected_objects() if _is_solid(o)]
         if sel:
             self.obj.Base = sel[0]
@@ -141,6 +145,8 @@ class BooleanPanel(_EditPanelBase):
             self.recompute()
 
     def _add_tools(self):
+        self._live_selection_target = self._add_tools
+        _start_selection_watch(self)
         existing = list(getattr(self.obj, "Tools", []) or [])
         for o in _selected_objects():
             if _is_solid(o) and o is not self.obj.Base and o not in existing:
@@ -213,11 +219,13 @@ class MeshToSurfacePanel(_EditPanelBase):
         grid_row.addWidget(QtWidgets.QLabel("Grid U"))
         self.gu = QtWidgets.QSpinBox()
         self.gu.setRange(2, 200)
+        self.gu.setKeyboardTracking(False)
         self.gu.setValue(int(self.obj.GridU))
         grid_row.addWidget(self.gu)
         grid_row.addWidget(QtWidgets.QLabel("Grid V"))
         self.gv = QtWidgets.QSpinBox()
         self.gv.setRange(2, 200)
+        self.gv.setKeyboardTracking(False)
         self.gv.setValue(int(self.obj.GridV))
         grid_row.addWidget(self.gv)
         lay.addLayout(grid_row)
@@ -235,6 +243,7 @@ class MeshToSurfacePanel(_EditPanelBase):
             sb.setDecimals(3)
             sb.setRange(-1.0, 1.0)
             sb.setSingleStep(0.1)
+            sb.setKeyboardTracking(False)
             sb.setValue(val)
             sb.valueChanged.connect(self._on_normal_changed)
             n_row.addWidget(sb)
@@ -264,6 +273,8 @@ class MeshToSurfacePanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign_source(self):
+        self._live_selection_target = self._assign_source
+        _start_selection_watch(self)
         sel = [o for o in _selected_objects() if o is not self.obj]
         if sel:
             self.obj.Source = sel[0]
@@ -274,7 +285,7 @@ class MeshToSurfacePanel(_EditPanelBase):
         from FreeCAD import Vector
         x, y, z = (sb.value() for sb in self._n_spins)
         self.obj.ProjectionNormal = Vector(x, y, z)
-        self.recompute()
+        self._schedule_recompute()  # debounced: refits are expensive
 
     def _update_status(self):
         has_source = bool(getattr(self.obj, "Source", None))
@@ -344,6 +355,7 @@ class HiddenLineExportPanel(_EditPanelBase):
             sb.setDecimals(3)
             sb.setRange(-1.0, 1.0)
             sb.setSingleStep(0.1)
+            sb.setKeyboardTracking(False)
             sb.setValue(val)
             sb.valueChanged.connect(self._on_direction_changed)
             dir_row.addWidget(sb)
@@ -384,6 +396,8 @@ class HiddenLineExportPanel(_EditPanelBase):
         return ", ".join(o.Label for o in links) if links else "(none)"
 
     def _add_sources(self):
+        self._live_selection_target = self._add_sources
+        _start_selection_watch(self)
         existing = list(getattr(self.obj, "Sources", []) or [])
         for o in _selected_objects():
             if o is not self.obj and o not in existing:
@@ -414,7 +428,7 @@ class HiddenLineExportPanel(_EditPanelBase):
         from FreeCAD import Vector
         x, y, z = (sb.value() for sb in self._dir_spins)
         self.obj.Direction = Vector(x, y, z)
-        self.recompute()
+        self._schedule_recompute()  # debounced: HLR per tick is costly
 
     def _update_status(self):
         has_sources = bool(getattr(self.obj, "Sources", None))
@@ -435,6 +449,10 @@ class HiddenLineExportPanel(_EditPanelBase):
             + "font-size:11px;padding:4px 0;")
 
     def _export_svg(self):
+        with _BusyCursor():
+            self._export_svg_inner()
+
+    def _export_svg_inner(self):
         from rfstudio import core
         shp = getattr(self.obj, "Shape", None)
         if shp is None or shp.isNull():
@@ -504,7 +522,8 @@ class MirrorPanel(_EditPanelBase):
         self.plane = QtWidgets.QComboBox()
         self.plane.addItems(["XY", "YZ", "ZX", "Custom", "Pick from model"])
         self.plane.setCurrentText(str(self.obj.Plane))
-        self.plane.currentTextChanged.connect(lambda v: self._set("Plane", v))
+        self.plane.currentTextChanged.connect(
+            lambda v: self._set("Plane", v, immediate=True))
         plane_row.addWidget(self.plane)
         lay.addLayout(plane_row)
 
@@ -519,6 +538,7 @@ class MirrorPanel(_EditPanelBase):
                 sb = QtWidgets.QDoubleSpinBox()
                 sb.setDecimals(3)
                 sb.setRange(-1e6, 1e6)
+                sb.setKeyboardTracking(False)
                 sb.setValue(val)
                 sb.valueChanged.connect(self._on_custom_changed)
                 crow.addWidget(sb)
@@ -536,7 +556,7 @@ class MirrorPanel(_EditPanelBase):
         self.show_inputs = QtWidgets.QCheckBox(
             "Show source alongside the mirrored copy")
         self.show_inputs.setChecked(bool(self.obj.ShowInputs))
-        self.show_inputs.toggled.connect(lambda v: self._set("ShowInputs", v))
+        self.show_inputs.toggled.connect(self._on_show_inputs_toggled)
         lay.addWidget(self.show_inputs)
 
         self.weld = QtWidgets.QCheckBox(
@@ -546,7 +566,8 @@ class MirrorPanel(_EditPanelBase):
             "Requires Source's boundary to actually touch the mirror "
             "plane. Falls back to an unwelded compound with a console "
             "warning if stitching fails.")
-        self.weld.toggled.connect(lambda v: self._set("WeldSeam", v))
+        self.weld.toggled.connect(
+            lambda v: self._set("WeldSeam", v, immediate=True))
         lay.addWidget(self.weld)
 
         self._status = QtWidgets.QLabel("")
@@ -580,11 +601,25 @@ class MirrorPanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign_source(self):
+        self._live_selection_target = self._assign_source
+        _start_selection_watch(self)
         sel = [o for o in _selected_objects() if o is not self.obj]
         if sel:
             self.obj.Source = sel[0]
             self._src_lbl.setText("Source: " + self._src_name())
             self.recompute()
+
+    def _on_show_inputs_toggled(self, v):
+        """Visibility-only: mirror the Source's ViewObject directly
+        (MirrorFP.execute does the same) instead of a full rebuild."""
+        try:
+            setattr(self.obj, "ShowInputs", bool(v))
+            src = getattr(self.obj, "Source", None)
+            vobj = getattr(src, "ViewObject", None)
+            if vobj is not None:
+                vobj.Visibility = bool(v)
+        except Exception:
+            pass
 
     def _on_custom_changed(self, *_args):
         from FreeCAD import Vector
@@ -592,9 +627,9 @@ class MirrorPanel(_EditPanelBase):
         nx, ny, nz = (sb.value() for sb in self._normal_spins)
         self.obj.Base = Vector(bx, by, bz)
         self.obj.Normal = Vector(nx, ny, nz)
-        self.recompute()
+        self._schedule_recompute()  # debounced (mirror+stitch per tick)
 
-    def _set(self, name, value):
+    def _set(self, name, value, immediate=False):
         # The one panel that needs more than property+recompute: "Pick from
         # model" is a transient UI-only plane value that toggles the
         # in-viewport face picker (see _start_pick_mode).
@@ -605,7 +640,7 @@ class MirrorPanel(_EditPanelBase):
             return
         if name == "Plane" and getattr(self, "_pick_mode", False):
             self._stop_pick_mode()
-        super()._set(name, value)
+        super()._set(name, value, immediate=immediate)
 
     def _start_pick_mode(self):
         """Start face picking mode to select a plane from the model."""
@@ -747,10 +782,20 @@ class MirrorPanel(_EditPanelBase):
         try:
             base = self.obj.Base
             normal = self.obj.Normal
-            for i, spin in enumerate(self._base_spins):
-                spin.setValue([base.x, base.y, base.z][i])
-            for i, spin in enumerate(self._normal_spins):
-                spin.setValue([normal.x, normal.y, normal.z][i])
+            # blockSignals: each setValue otherwise fires valueChanged ->
+            # _on_custom_changed -> a full mirror+stitch recompute (up to
+            # 6 extra builds per face pick). The caller recomputes once.
+            spins = list(self._base_spins) + list(self._normal_spins)
+            for spin in spins:
+                spin.blockSignals(True)
+            try:
+                for i, spin in enumerate(self._base_spins):
+                    spin.setValue([base.x, base.y, base.z][i])
+                for i, spin in enumerate(self._normal_spins):
+                    spin.setValue([normal.x, normal.y, normal.z][i])
+            finally:
+                for spin in spins:
+                    spin.blockSignals(False)
         except Exception:
             pass
 

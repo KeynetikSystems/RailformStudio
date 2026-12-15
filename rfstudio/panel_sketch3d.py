@@ -689,6 +689,7 @@ class _PointRow(object):
             s.setRange(-1e6, 1e6)
             s.setDecimals(3)
             s.setSingleStep(1.0)
+            s.setKeyboardTracking(False)  # commit-only, not per keystroke
             s.setValue(v)
             s.valueChanged.connect(panel._table_changed)
             lay.addWidget(s)
@@ -724,6 +725,7 @@ class _PointRow(object):
         self.bulge.setRange(-32, 32)
         self.bulge.setDecimals(2)
         self.bulge.setSingleStep(0.1)
+        self.bulge.setKeyboardTracking(False)
         self.bulge.setValue(0.5)
         self.bulge.setToolTip("Arc bulge (sagitta / chord/2, 0 = line); "
                               "Ellipse minor/major ratio; Rectangle turn; "
@@ -873,6 +875,7 @@ class Sketch3DPanel(object):
         self.offset.setRange(-1e6, 1e6)
         self.offset.setDecimals(2)
         self.offset.setSingleStep(5.0)
+        self.offset.setKeyboardTracking(False)
         self.offset.setSuffix(" mm")
         self.offset.valueChanged.connect(self._on_plane_changed)
         row.addWidget(self.offset)
@@ -1689,10 +1692,54 @@ class Sketch3DPanel(object):
     def _table_changed(self):
         if not getattr(self, "_ready", False):
             return
-        self._update_status()
+        # Light status immediately; the expensive diagnostics (full
+        # constraint solve + violation badges + dim-preview rebuild)
+        # are debounced -- previously they ran TWICE per keystroke.
+        self._update_status(diagnostics=False)
+        self._schedule_diagnostics()
+
+    def _ensure_diag_timer(self):
+        timer = getattr(self, "_diag_timer", None)
+        if timer is not None:
+            return timer
+        try:
+            from PySide import QtCore
+            timer = QtCore.QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._run_diagnostics)
+        except Exception:
+            return None
+        self._diag_timer = timer
+        return timer
+
+    def _schedule_diagnostics(self):
+        timer = self._ensure_diag_timer()
+        if timer is None:
+            self._run_diagnostics()
+        else:
+            timer.start(150)  # restart: bursts coalesce into one pass
+
+    def _stop_diag_timer(self):
+        timer = getattr(self, "_diag_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _run_diagnostics(self):
+        if not getattr(self, "_ready", False):
+            return
+        pts = self._points()
+        self._diag_suffix = self._solver_diag(pts)
+        self._diag_bad = self._apply_constraint_badges(pts)
+        self._update_status(diagnostics=False)
         self._refresh_dim_tooltips()
-        if self.dim_preview_btn.isChecked():
-            self._build_dim_preview()
+        try:
+            if self.dim_preview_btn.isChecked():
+                self._build_dim_preview()
+        except Exception:
+            pass
 
     def _refresh_dim_tooltips(self):
         """Keep list-item tooltips live (measured values go stale after
@@ -1859,7 +1906,7 @@ class Sketch3DPanel(object):
             return 0
         return sum(1 for b in badges if b)
 
-    def _update_status(self):
+    def _update_status(self, diagnostics=True):
         if not getattr(self, "_ready", False):
             return
         ok, msg = panel_logic.sketch3d_readiness(self.kind.currentText(),
@@ -1876,8 +1923,11 @@ class Sketch3DPanel(object):
             msg += "  | closed loop -- extrude/fillet available"
         if len(loops) > 1:
             msg += "  | %d closed loops detected" % len(loops)
-        msg += self._solver_diag(pts)
-        n_bad = self._apply_constraint_badges(pts)
+        if diagnostics:
+            self._diag_suffix = self._solver_diag(pts)
+            self._diag_bad = self._apply_constraint_badges(pts)
+        msg += getattr(self, "_diag_suffix", "")
+        n_bad = getattr(self, "_diag_bad", 0)
         if n_bad:
             msg += "  | %d off-target (red)" % n_bad
         self.status.setText(msg)
@@ -3932,10 +3982,13 @@ class Sketch3DPanel(object):
                 plane = (Vector(*o), Vector(*nrm), Vector(*u), Vector(*v))
                 self._plane_data.append(plane)
                 self._refresh_plane_combos()
-                # Make the new plane active on all rows
+                # Make the new plane active on all rows (signals blocked:
+                # _update_status below refreshes once, not per row)
                 for r in self._rows:
                     try:
+                        r.plane.blockSignals(True)
                         r.plane.setCurrentIndex(len(self._plane_data) - 1)
+                        r.plane.blockSignals(False)
                     except Exception:
                         pass
                 self._stop_plane_pick3()
@@ -3998,6 +4051,7 @@ class Sketch3DPanel(object):
         return _std_buttons()
 
     def accept(self):
+        self._stop_diag_timer()
         pts = self._points()
         kind = self.kind.currentText()
         ok, msg = panel_logic.sketch3d_readiness(kind, len(pts))
@@ -4075,7 +4129,7 @@ class Sketch3DPanel(object):
                 except AttributeError:
                     pass   # classic objects may not declare PointPlanes
             self._handoff_obj = obj
-            doc.recompute()
+            obj.recompute()  # only the new object; not the whole document
             # Contour recognition: detect ALL closed loops and offer actions for each
             # (SW's multi-region sketch support)
             from rfstudio import core
@@ -4129,8 +4183,9 @@ class Sketch3DPanel(object):
             # Add the sketch object itself to the sketch group
             if mixed or self._constraints or any(proj_refs):
                 groups.add_to_group(obj, sketch_label)
-            
-            doc.recompute()
+
+            # (No second doc.recompute(): obj was recomputed above and
+            # the loop features are plain Part::Features with Shape set.)
 
             FreeCADGui.Control.closeDialog()
         except Exception as exc:
@@ -4138,6 +4193,7 @@ class Sketch3DPanel(object):
 
     
     def reject(self):
+        self._stop_diag_timer()
         try:
             self._stop_placing()
             self._stop_drag_edit()

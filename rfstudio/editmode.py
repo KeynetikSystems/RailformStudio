@@ -54,6 +54,38 @@ except Exception:
     QtWidgets = None
 
 
+def _schedule_editor_recompute(editor):
+    """Coalesced, deferred obj.recompute() for drag-move handlers.
+
+    Per-move synchronous recomputes (Bezier handles, corner fillets,
+    surface CV drags) blocked the Coin callback stack for the full
+    OCCT build duration, every mouse-move event. This coalesces bursts
+    into ONE recompute on the next Qt tick (the KnotEditor commit
+    pattern): intermediate moves within the tick are dropped, the
+    newest property state is what gets built. The release-commit paths
+    still do their full obj+Document recompute once on mouse-up.
+    Never raises into a Coin callback."""
+    if getattr(editor, "_recompute_scheduled", False):
+        return
+    editor._recompute_scheduled = True
+
+    def _tick():
+        editor._recompute_scheduled = False
+        if getattr(editor, "_finished", False):
+            return
+        try:
+            editor.obj.recompute()
+        except Exception:
+            pass
+
+    try:
+        if QtCore is None:
+            raise RuntimeError("no QtCore")
+        QtCore.QTimer.singleShot(0, _tick)
+    except Exception:
+        _tick()
+
+
 # --- analytic curvature/jerk for cubic Bezier segments --- #
 def _bezier_segment_derivatives(p0, p1, p2, p3, t):
     """Return (p, d1, d2, d3) for cubic Bezier at parameter t.
@@ -1523,8 +1555,9 @@ class PointEditor(object):
         obj.LeftHandles = left_handles
         obj.RightHandles = right_handles
         obj.HandleTypes = handle_types
-        obj.recompute()
-        obj.Document.recompute()
+        # Coalesced/deferred (was obj+Document recompute per mouse-move);
+        # the mouse-up commit path still settles dependents once.
+        _schedule_editor_recompute(self)
 
         # Update visualization
         self._update_bezier_handles()
@@ -4193,10 +4226,7 @@ class CornerFilletEditor(object):
             if i < len(radii):
                 radii[i] = r
             self._set_radii(radii)
-            try:
-                self.obj.recompute()
-            except Exception:
-                pass
+            _schedule_editor_recompute(self)  # coalesced (was per-move)
             self._refresh_markers()
         except Exception:
             pass
@@ -4350,10 +4380,10 @@ class SurfaceEditor(object):
             surf = core.grid_to_surface(self._control_grid)
             shape = surf.toShape()
 
-            # Update the object
+            # Update the object (Shape assignment paints immediately;
+            # the settle recompute is coalesced off the drag callback)
             self.obj.Shape = shape
-            self.obj.recompute()
-            self.obj.Document.recompute()
+            _schedule_editor_recompute(self)
 
             # Refresh display
             self._refresh_markers()

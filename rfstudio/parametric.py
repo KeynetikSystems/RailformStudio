@@ -77,6 +77,21 @@ def _first_face(obj):
     return shp.Faces[0]
 
 
+def _preview_n(proxy_self, n, cap=8):
+    """Coarse-preview sampling cap: while the owning panel is mid-drag
+    (it sets `proxy._preview = True` for a preview build, cleared by
+    the exact recompute), expensive sampled executes build at
+    min(n, cap) stations instead of the full Samples value. The exact
+    build on settle uses the real value. SW/NX-style cheap preview."""
+    try:
+        n = int(n)
+    except Exception:
+        return n
+    if getattr(proxy_self, "_preview", False):
+        return max(2, min(n, int(cap)))
+    return n
+
+
 # (The old _two_rail_sweep shim is gone: it existed only to keep the
 # blending/parametrization/extend arguments alive after the native skin
 # replaced libS2R, and nothing ever called it. The Sweep object calls
@@ -258,14 +273,14 @@ class LoftFP(_BaseFP):
             try:
                 if len(rails) == 1:
                     obj.Shape = core.single_rail_sweep(
-                        rails[0], profiles, n_rail=40, n_prof=20)
+                        rails[0], profiles, n_rail=_preview_n(self, 40, 16), n_prof=_preview_n(self, 20, 8))
                 elif len(rails) == 2:
                     obj.Shape = core.two_rail_sweep(
                         rails[0], rails[1], profiles,
-                        n_rail=40, n_prof=20)
+                        n_rail=_preview_n(self, 40, 16), n_prof=_preview_n(self, 20, 8))
                 else:
                     obj.Shape = core.multi_rail_sweep(
-                        rails, profiles, n_rail=40, n_prof=20)
+                        rails, profiles, n_rail=_preview_n(self, 40, 16), n_prof=_preview_n(self, 20, 8))
                 groups.apply_input_visibility(obj, ["Profiles", "GuideRails"])
                 return None
             except Exception as exc:
@@ -316,7 +331,7 @@ class GordonFP(_BaseFP):
             return ("a Gordon surface needs at least 2 U curves and 2 V "
                     "curves (have %d U, %d V)" % (len(u), len(v)))
         obj.Shape = core.gordon_network(u, v,
-                                        samples_per_curve=int(obj.Samples))
+                                        samples_per_curve=_preview_n(self, obj.Samples, 10))
         groups.apply_input_visibility(obj, ["UCurves", "VCurves"])
         return None
 
@@ -343,7 +358,7 @@ class CoonsFP(_BaseFP):
         if len(edges) != 4:
             return ("a Coons patch needs exactly 4 boundary curves (have "
                     "%d)" % len(edges))
-        obj.Shape = core.coons_patch(edges, n=int(obj.Samples))
+        obj.Shape = core.coons_patch(edges, n=_preview_n(self, obj.Samples, 8))
         groups.apply_input_visibility(obj, ["Boundaries"])
         return None
 
@@ -389,8 +404,8 @@ class Sweep2RailFP(_BaseFP):
             return "add at least one profile curve to sweep along the rails"
         obj.Shape = core.two_rail_sweep(
             rails[0], rails[1], profiles,
-            n_rail=int(obj.RailSamples),
-            n_prof=int(obj.ProfileSamples))
+            n_rail=_preview_n(self, obj.RailSamples, 16),
+            n_prof=_preview_n(self, obj.ProfileSamples, 8))
         groups.apply_input_visibility(obj, ["Rail1", "Rail2", "Profiles"])
         return None
 
@@ -435,8 +450,8 @@ class SweepNFP(_BaseFP):
             return "add at least one profile curve to sweep along the rails"
         obj.Shape = core.multi_rail_sweep(
             rails, profiles,
-            n_rail=int(obj.RailSamples),
-            n_prof=int(obj.ProfileSamples))
+            n_rail=_preview_n(self, obj.RailSamples, 16),
+            n_prof=_preview_n(self, obj.ProfileSamples, 8))
         groups.apply_input_visibility(obj, ["Rails", "Profiles"])
         return None
 
@@ -749,7 +764,7 @@ class BlendSurfFP(_BaseFP):
         obj.Shape = core.blend_surface(
             sa.Faces[0], sb.Faces[0],
             continuity=str(obj.Continuity),
-            n=int(obj.Samples), scale=float(obj.Scale))
+            n=_preview_n(self, obj.Samples, 12), scale=float(obj.Scale))
         groups.apply_input_visibility(obj, ["FaceA", "FaceB"])
         return None
 
@@ -788,7 +803,7 @@ class BlendSurfClosedFP(_BaseFP):
         obj.Shape = core.blend_surface_closed(
             faces,
             continuity=str(obj.Continuity),
-            n=int(obj.Samples), scale=float(obj.Scale))
+            n=_preview_n(self, obj.Samples, 12), scale=float(obj.Scale))
         groups.apply_input_visibility(obj, ["Faces"])
         return None
 
@@ -815,7 +830,7 @@ class N_sidedPatchFP(_BaseFP):
         if len(edges) < 3:
             return ("an N-sided patch needs at least 3 boundary curves "
                     "(have %d)" % len(edges))
-        obj.Shape = core.n_sided_patch(edges, int(obj.Samples))
+        obj.Shape = core.n_sided_patch(edges, _preview_n(self, obj.Samples, 8))
         groups.apply_input_visibility(obj, ["Boundaries"])
         return None
 
@@ -1267,6 +1282,103 @@ class BezierCurveFP(_BaseFP):
             return None
 
 
+@_reported_feature
+class LawCurveFP(_BaseFP):
+    """A variable-radius LAW: (parameter 0..1, value) stations edited
+    on the panel_lawcurve graph. Stored as LawPoints (VectorList,
+    x=parameter, y=value); execute() builds the stations' polyline so
+    the law is visible in the viewport and reusable by
+    core.variable_fillet_solid / core.multi_rail_fillet consumers
+    (which take the same (t, value) station list). The graph widget
+    existed for years but had no panel/FP/command -- dead code."""
+    Kind = "LawCurve"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyVectorList", "LawPoints", "LawCurve",
+                        "Law stations (x=parameter 0..1, y=value)")
+        obj.LawPoints = [FreeCAD.Vector(0.0, 2.0, 0.0),
+                         FreeCAD.Vector(0.5, 2.0, 0.0),
+                         FreeCAD.Vector(1.0, 2.0, 0.0)]
+
+    def stations(self, obj):
+        pts = []
+        for p in (getattr(obj, "LawPoints", None) or []):
+            try:
+                pts.append((float(p.x), float(p.y)))
+            except Exception:
+                pass
+        pts.sort(key=lambda q: q[0])
+        return pts
+
+    def execute(self, obj):
+        pts = self.stations(obj)
+        if len(pts) < 2:
+            return "a law curve needs at least 2 stations (have %d)" % len(pts)
+        obj.Shape = Part.makePolygon(
+            [FreeCAD.Vector(t, v, 0.0) for t, v in pts])
+        return None
+
+
+@_reported_feature
+class BlendCurveFP(_BaseFP):
+    """Bridge two curves with a G1/G2/G3 blend (panel_curve.BlendPanel ->
+    core.blend_curve). Referenced as "above" by BlendSurfFP's docstring
+    but never actually defined/registered, so BlendPanel's
+    make_curve("BlendCurve") raised KeyError -- the panel could never
+    open. Facing ends are auto-detected via core.nearest_ends, exactly
+    as the panel's own convert-to-points sampler already did."""
+    Kind = "BlendCurve"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyLink", "Curve1", "BlendCurve",
+                        "First curve to blend from")
+        obj.addProperty("App::PropertyLink", "Curve2", "BlendCurve",
+                        "Second curve to blend to")
+        obj.addProperty("App::PropertyEnumeration", "Continuity",
+                        "BlendCurve", "Blend continuity")
+        obj.Continuity = ["G1", "G2", "G3"]
+        obj.Continuity = "G2"
+        obj.addProperty("App::PropertyFloat", "Scale", "BlendCurve",
+                        "Tangent strength")
+        obj.Scale = 1.0
+
+    def execute(self, obj):
+        if not obj.Curve1 or not obj.Curve2:
+            return "link both curves to blend between (Curve1 and Curve2)"
+        e1 = _first_edge(obj.Curve1)
+        e2 = _first_edge(obj.Curve2)
+        if e1 is None or e2 is None:
+            return "Curve1/Curve2 have no edges to blend from"
+        a1, a2 = core.nearest_ends(e1, e2)
+        obj.Shape = core.blend_curve(
+            e1, a1, e2, a2,
+            continuity=str(obj.Continuity), scale=float(obj.Scale))
+        return None
+
+
+def _ensure_match_sampling_props(obj):
+    """Samples/Scale for Match (documents predating them get defaults).
+    The panel has always exposed these spins; execute() used to hardcode
+    n=24/scale=1.0 and ignore them (and _set() on the missing properties
+    raised AttributeError in the panel)."""
+    if "Samples" not in obj.PropertiesList:
+        try:
+            obj.addProperty("App::PropertyIntegerConstraint", "Samples",
+                            "Match", "Cross-section sample count")
+            obj.Samples = (24, 4, 200, 1)
+        except Exception:
+            pass
+    if "Scale" not in obj.PropertiesList:
+        try:
+            obj.addProperty("App::PropertyFloat", "Scale", "Match",
+                            "Tangent strength")
+            obj.Scale = 1.0
+        except Exception:
+            pass
+
+
 @_thickness_surface_feature
 @_reported_feature
 class MatchSurfaceFP(_BaseFP):
@@ -1288,8 +1400,10 @@ class MatchSurfaceFP(_BaseFP):
                         "Which algorithm produced the current shape (exact_g2/exact_g1/sampled)")
         obj.addProperty("App::PropertyString", "MatchGrade", "Match",
                         "Achieved continuity grade of the last recompute (G2/G1/G0/FAIL)")
+        _ensure_match_sampling_props(obj)
 
     def execute(self, obj):
+        _ensure_match_sampling_props(obj)
         ref_objs = obj.Reference or []
         tgt_obj = obj.Target
         if not tgt_obj:
@@ -1303,7 +1417,9 @@ class MatchSurfaceFP(_BaseFP):
                     "Target against it")
         rebuilt, report, _chosen = core.match_surface_to_references(
             tgt_surf, ref_surfaces,
-            continuity="G2", n=24, scale=1.0)
+            continuity="G2",
+            n=_preview_n(self, getattr(obj, "Samples", 24) or 24, 8),
+            scale=float(getattr(obj, "Scale", 1.0) or 1.0))
         obj.Shape = rebuilt
         # Guarded for documents created before these properties
         # existed (no structural change during recompute otherwise).
@@ -1315,6 +1431,167 @@ class MatchSurfaceFP(_BaseFP):
         except Exception:
             pass
         groups.apply_input_visibility(obj, ["Reference", "Target"])
+        return None
+
+
+@_reported_feature
+class BooleanFP(_BaseFP):
+    """Union/Subtract/Intersect over solids (panel_solids.BooleanPanel).
+    These FP classes did not exist while the panel referenced them, so
+    make_surface("Boolean") raised KeyError and the panel could never
+    open -- the underlying core.boolean_* functions were always there."""
+    Kind = "Boolean"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyEnumeration", "Operation", "Boolean",
+                        "Boolean operation")
+        obj.Operation = ["Union", "Subtract", "Intersect"]
+        obj.Operation = "Union"
+        obj.addProperty("App::PropertyLink", "Base", "Boolean",
+                        "Base solid")
+        obj.addProperty("App::PropertyLinkList", "Tools", "Boolean",
+                        "Tool solids")
+        obj.addProperty("App::PropertyBool", "Refine", "Boolean",
+                        "Remove redundant coincident-face splitters "
+                        "after the operation")
+        obj.Refine = True
+
+    def execute(self, obj):
+        if not obj.Base:
+            return "link a Base solid to run the boolean on"
+        tools = [o for o in (obj.Tools or []) if o is not None]
+        if not tools:
+            return "add at least one Tool solid"
+        refine = bool(obj.Refine)
+        op = str(obj.Operation)
+        if op == "Subtract":
+            obj.Shape = core.boolean_subtract(obj.Base, tools, refine=refine)
+        elif op == "Intersect":
+            obj.Shape = core.boolean_intersect(
+                [obj.Base] + tools, refine=refine)
+        else:
+            obj.Shape = core.boolean_union([obj.Base] + tools, refine=refine)
+        return None
+
+
+@_reported_feature
+class MeshToSurfaceFP(_BaseFP):
+    """Fit one NURBS patch to a mesh/point-cloud source
+    (panel_solids.MeshToSurfacePanel -> core.fit_surface_to_scan)."""
+    Kind = "MeshToSurface"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyLink", "Source", "MeshToSurface",
+                        "Mesh or point-bearing object to fit")
+        obj.addProperty("App::PropertyIntegerConstraint", "GridU",
+                        "MeshToSurface", "Fitting grid resolution (U)")
+        obj.GridU = (24, 2, 200, 1)
+        obj.addProperty("App::PropertyIntegerConstraint", "GridV",
+                        "MeshToSurface", "Fitting grid resolution (V)")
+        obj.GridV = (24, 2, 200, 1)
+        obj.addProperty("App::PropertyVector", "ProjectionNormal",
+                        "MeshToSurface",
+                        "Projection direction (0,0,0 = auto flattest axis)")
+        obj.ProjectionNormal = FreeCAD.Vector(0, 0, 0)
+
+    def execute(self, obj):
+        if not obj.Source:
+            return "link a mesh/point Source to fit"
+        shp = getattr(obj.Source, "Shape", None)
+        if shp is None or shp.isNull():
+            return "Source has no geometry yet"
+        pts = [v.Point for v in getattr(shp, "Vertexes", [])]
+        if len(pts) < 4:
+            raw = getattr(shp, "Points", None)
+            if raw:
+                pts = []
+                for p in raw:
+                    try:
+                        pts.append(FreeCAD.Vector(p.x, p.y, p.z))
+                    except Exception:
+                        try:
+                            pts.append(FreeCAD.Vector(p[0], p[1], p[2]))
+                        except Exception:
+                            pass
+        if len(pts) < 4:
+            return "Source has < 4 usable points (have %d)" % len(pts)
+        normal = obj.ProjectionNormal
+        if normal is None or normal.Length < 1e-9:
+            normal = None
+        obj.Shape = core.fit_surface_to_scan(
+            pts, nu=int(obj.GridU), nv=int(obj.GridV),
+            projection_normal=normal)
+        return None
+
+
+@_reported_feature
+class HiddenLineDrawingFP(_BaseFP):
+    """Project sources to a 2D hidden-line drawing
+    (panel_solids.HiddenLineExportPanel -> core.hidden_line_projection).
+    obj.Shape holds the VISIBLE edges; the hidden edges live on a
+    companion "<Label>_Hidden" Part::Feature (created/updated in place),
+    which the panel's SVG export reads back."""
+    Kind = "HiddenLineDrawing"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyLinkList", "Sources",
+                        "HiddenLineDrawing", "Objects to project")
+        obj.addProperty("App::PropertyVector", "Direction",
+                        "HiddenLineDrawing", "View direction")
+        obj.Direction = FreeCAD.Vector(0, 0, 1)
+
+    def execute(self, obj):
+        srcs = [o for o in (obj.Sources or []) if o is not None]
+        if not srcs:
+            return "link at least one Source object to project"
+        shapes = [getattr(o, "Shape", None) for o in srcs]
+        shapes = [s for s in shapes if s is not None and not s.isNull()]
+        if not shapes:
+            return "none of the Sources have geometry yet"
+        result = core.hidden_line_projection(shapes, obj.Direction)
+        obj.Shape = result["visible"]
+        try:
+            hidden_obj, _created = groups.find_or_create(
+                obj.Document, obj.Label + "_Hidden")
+            hidden_obj.Shape = result["hidden"]
+        except Exception as exc:
+            _built_with_warning(
+                obj, "hidden-edge companion object unavailable (%s) -- "
+                     "SVG export will contain visible edges only" % exc)
+        return None
+
+
+@_reported_feature
+class TrimByIntersectionFP(_BaseFP):
+    """Trim both faces to their mutual intersection curve
+    (panel_surface.TrimByIntersectionPanel ->
+    core.trim_faces_by_intersection). obj.Shape is the compound of the
+    two trimmed faces."""
+    Kind = "TrimByIntersection"
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        obj.addProperty("App::PropertyLink", "FaceA", "TrimByIntersection",
+                        "First surface")
+        obj.addProperty("App::PropertyLink", "FaceB", "TrimByIntersection",
+                        "Second surface")
+        obj.addProperty("App::PropertyFloat", "Tolerance",
+                        "TrimByIntersection", "Intersection tolerance")
+        obj.Tolerance = 1e-4
+
+    def execute(self, obj):
+        if not obj.FaceA or not obj.FaceB:
+            return "link both surfaces to trim (FaceA and FaceB)"
+        fa = _first_face(obj.FaceA)
+        fb = _first_face(obj.FaceB)
+        if fa is None or fb is None:
+            return "FaceA/FaceB have no faces to trim"
+        trimmed_a, trimmed_b, _wire = core.trim_faces_by_intersection(
+            fa, fb, tol=float(obj.Tolerance))
+        obj.Shape = Part.makeCompound([trimmed_a, trimmed_b])
         return None
 
 
@@ -1464,7 +1741,11 @@ _FP = {"Loft": LoftFP, "Gordon": GordonFP, "Coons": CoonsFP,
        "ApproxCurve": ApproxCurveFP, "Polyline": PolylineFP,
        "BezierCurve": BezierCurveFP, "PolylineFillet": PolylineFilletFP,
        "JoinCurve": JoinCurveFP, "Mirror": MirrorFP,
-       "MirrorGroup": MirrorGroupFP}
+       "MirrorGroup": MirrorGroupFP,
+       "Boolean": BooleanFP, "MeshToSurface": MeshToSurfaceFP,
+       "HiddenLineDrawing": HiddenLineDrawingFP,
+       "TrimByIntersection": TrimByIntersectionFP,
+       "BlendCurve": BlendCurveFP, "LawCurve": LawCurveFP}
 _LABEL = {"Loft": "RailformLoft", "Gordon": "RailformGordon",
           "Coons": "RailformCoons", "Sweep": "RailformSweep",
           "SweepN": "RailformSweepN",
@@ -1480,7 +1761,13 @@ _LABEL = {"Loft": "RailformLoft", "Gordon": "RailformGordon",
           "BezierCurve": "RailformBezierCurve",
           "PolylineFillet": "RailformPolylineFillet",
           "JoinCurve": "RailformJoinCurve", "Mirror": "RailformMirror",
-          "MirrorGroup": "RailformMirrorGroup"}
+          "MirrorGroup": "RailformMirrorGroup",
+          "Boolean": "RailformBoolean",
+          "MeshToSurface": "RailformMeshToSurface",
+          "HiddenLineDrawing": "RailformHiddenLine",
+          "TrimByIntersection": "RailformTrimByIntersection",
+          "BlendCurve": "RailformBlendCurve",
+          "LawCurve": "RailformLawCurve"}
 
 # which link-list properties each kind exposes (panel reads this)
 GROUPS = {

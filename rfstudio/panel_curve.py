@@ -24,6 +24,7 @@ from rfstudio.panel_base import (
     _EditPanelBase, _selected_points, _notify_overlay_unavailable,
     _ShortcutHintBar, _CollapsibleGroup, drop_callbacks,
     _style_point_table, _delete_cell_button, _muted_color,
+    _start_selection_watch,
 )
 
 
@@ -398,6 +399,7 @@ class CurvePanel(_EditPanelBase):
         self.curvature_scale_spinbox.setRange(0.1, 10.0)
         self.curvature_scale_spinbox.setValue(1.0)
         self.curvature_scale_spinbox.setSingleStep(0.1)
+        self.curvature_scale_spinbox.setKeyboardTracking(False)
         self.curvature_scale_spinbox.valueChanged.connect(self._on_curvature_scale_changed)
         curv_layout.addWidget(self.curvature_scale_spinbox)
         curv_layout.addStretch()
@@ -652,12 +654,13 @@ class CurvePanel(_EditPanelBase):
     def _add_bool_ctrl(self, name):
         cb = QtWidgets.QCheckBox()
         cb.setChecked(bool(getattr(self.obj, name)))
-        cb.toggled.connect(lambda v, n=name: self._set(n, v))
+        cb.toggled.connect(lambda v, n=name: self._set(n, v, immediate=True))
         self._row_ctrl(name, cb)
 
     def _add_int_ctrl(self, name):
         sb = QtWidgets.QSpinBox()
         sb.setRange(1, 8)
+        sb.setKeyboardTracking(False)  # commit-only (cf. _CoordSpin)
         sb.setValue(int(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row_ctrl(name, sb)
@@ -667,6 +670,7 @@ class CurvePanel(_EditPanelBase):
         sb.setDecimals(4)
         sb.setRange(-1e6, 1e6)
         sb.setSingleStep(0.1)
+        sb.setKeyboardTracking(False)  # commit-only (cf. _CoordSpin)
         sb.setValue(float(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row_ctrl(name, sb)
@@ -690,7 +694,8 @@ class CurvePanel(_EditPanelBase):
         idx = cb.findText(cur)
         if idx >= 0:
             cb.setCurrentIndex(idx)
-        cb.currentTextChanged.connect(lambda v, n=name: self._set(n, v))
+        cb.currentTextChanged.connect(
+            lambda v, n=name: self._set(n, v, immediate=True))
         self._row_ctrl(name, cb)
 
     # ---- symmetric editing (model only half) ------------------------ #
@@ -736,19 +741,21 @@ class CurvePanel(_EditPanelBase):
         handled live inside editmode.PointEditor; this covers the
         spinbox-typing path, which doesn't go through the 3D editor."""
         if self.sym_toggle is None or not self.sym_toggle.isChecked():
-            return
+            return False
         from rfstudio import mirror as rmirror
         base, normal = rmirror.plane_base_normal(self.sym_plane_combo.currentText())
         pts = self._points()
         try:
             pairs = rmirror.find_symmetric_pairs(pts, base, normal)
         except Exception:
-            return
+            return False
         partner = pairs.get(r, r)
         if partner != r:
             pts[partner] = rmirror.mirror_point(pts[r], base, normal)
             self._set_points(pts)
             self._fill_table()
+            return True
+        return False
 
     # ---- points <-> table ---- #
     def _points(self):
@@ -848,8 +855,23 @@ class CurvePanel(_EditPanelBase):
         spins = self._rows[r]
         if c < 3:  # X, Y, Z
             sx, sy, sz = spins[0], spins[1], spins[2]
-            self._update_point(r, Vector(sx.value(), sy.value(), sz.value()), "spin")
-            self._mirror_edit_on_type(r)
+            vec = Vector(sx.value(), sy.value(), sz.value())
+            sym_on = (self.sym_toggle is not None
+                      and self.sym_toggle.isChecked())
+            if sym_on:
+                # Write the point WITHOUT rebuilding, then let the mirror
+                # path do the single _set_points+recompute (previously the
+                # unmirrored point was rebuilt first, then the mirrored
+                # one -- two full builds per typed commit).
+                pts = self._points()
+                if 0 <= r < len(pts):
+                    pts[r] = vec
+                    self.obj.Points = pts
+                if not self._mirror_edit_on_type(r):
+                    self.recompute()
+                self._highlight_rows([r])
+            else:
+                self._update_point(r, vec, "spin")
         else:  # W (weight)
             if self.kind == "ControlCurve":
                 if r < len(self._weights):
@@ -932,8 +954,7 @@ class CurvePanel(_EditPanelBase):
         for i in sorted(self.selected_rows):
             if 0 <= i < len(pts):
                 pts[i] = pts[i] + delta
-        self._set_points(pts)
-        self.recompute()
+        self._set_points(pts)  # _set_points already recomputes (once)
         self._fill_table()
         if self._editor is not None:
             self._editor.highlight_points(self.selected_rows)
@@ -956,8 +977,7 @@ class CurvePanel(_EditPanelBase):
             if 0 <= i < len(pts):
                 p = Vector(pts[i].x, pts[i].y, pts[i].z)
                 pts[i] = c + (p - c) * s
-        self._set_points(pts)
-        self.recompute()
+        self._set_points(pts)  # _set_points already recomputes (once)
         self._fill_table()
         if self._editor is not None:
             self._editor.highlight_points(self.selected_rows)
@@ -988,8 +1008,7 @@ class CurvePanel(_EditPanelBase):
                 x2 = c.x + ca * d.x - sa * d.y
                 y2 = c.y + sa * d.x + ca * d.y
                 pts[i] = Vector(x2, y2, p.z)
-        self._set_points(pts)
-        self.recompute()
+        self._set_points(pts)  # _set_points already recomputes (once)
         self._fill_table()
         if self._editor is not None:
             self._editor.highlight_points(self.selected_rows)
@@ -2238,7 +2257,12 @@ class CurvePanel(_EditPanelBase):
                         self.obj.HandleTypes = htypes
 
                     self._update_pen_overlay(view, p_anchor, lh[idx], rh[idx])
-                    self.recompute()
+                    # Debounced: a synchronous recompute inside this Coin
+                    # move callback rebuilds the curve per mouse-move
+                    # event and blocks the next one. The overlay above
+                    # already shows the handle live; the exact build
+                    # fires when the drag settles (and on release).
+                    self._schedule_recompute()
 
                     # On-cursor HUD and status readout
                     hud = self._ensure_cursor_hud()
@@ -3099,6 +3123,10 @@ class BlendPanel(_EditPanelBase):
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle("Railform – Blend curve")
         lay = QtWidgets.QVBoxLayout(self.form)
+        # _add_converter_controls() below appends to self._lay -- only
+        # CurvePanel set it, so BlendPanel construction raised
+        # AttributeError before the panel could ever open.
+        self._lay = lay
         lay.addWidget(QtWidgets.QLabel("Select two curves, then assign:"))
         for slot_name in ("Curve1", "Curve2"):
             r = QtWidgets.QHBoxLayout()
@@ -3114,15 +3142,21 @@ class BlendPanel(_EditPanelBase):
         self.cont.addItems(["G1", "G2", "G3"])
         self.cont.setCurrentText(str(self.obj.Continuity))
         self.cont.currentTextChanged.connect(
-            lambda v: self._set("Continuity", v))
+            lambda v: self._set("Continuity", v, immediate=True))
         lay.addWidget(self.cont)
 
         self.scale = QtWidgets.QDoubleSpinBox()
         self.scale.setRange(0.1, 5.0)
         self.scale.setSingleStep(0.1)
+        self.scale.setKeyboardTracking(False)
         self.scale.setValue(float(self.obj.Scale))
         self.scale.valueChanged.connect(lambda v: self._set("Scale", v))
         lay.addWidget(self.scale)
+
+        self.live = QtWidgets.QCheckBox("Live preview")
+        self.live.setChecked(True)
+        self._wire_live_checkbox(self.live)
+        lay.addWidget(self.live)
 
         if self.creating:
             self._prefill()
@@ -3137,6 +3171,9 @@ class BlendPanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign(self, slot, lbl):
+        self._live_selection_target = (
+            lambda s=slot, l=lbl: self._assign(s, l))
+        _start_selection_watch(self)
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()
                if getattr(s.Object, "Shape", None)]
         if sel:

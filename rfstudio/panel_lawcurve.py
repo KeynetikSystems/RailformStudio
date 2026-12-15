@@ -37,11 +37,16 @@ be exercised by test_gui_imports.py's mocked-Qt import check like every
 other rfstudio.panel_* module.
 """
 
+import FreeCAD
+
 from PySide import QtCore, QtGui
 try:                                  # Qt5/PySide2: widgets are separate
     from PySide import QtWidgets
 except Exception:                     # older shim: widgets live in QtGui
     QtWidgets = QtGui
+
+from rfstudio import parametric
+from rfstudio.panel_base import _EditPanelBase
 
 
 _POINT_HIT_RADIUS_PX = 10
@@ -262,3 +267,75 @@ class LawCurveWidget(QtWidgets.QWidget):
     def leaveEvent(self, _event):
         self._hover_idx = None
         self.update()
+
+
+class LawCurvePanel(_EditPanelBase):
+    """Task panel for parametric.LawCurveFP: edit (parameter, radius)
+    stations on the graph; the object stores them as LawPoints and
+    draws their polyline. Drags write through debounced (the widget
+    fires on_change per mouse-move, the rebuild settles on pause).
+    This panel + FP + command are what the widget always lacked --
+    it was imported by panel_surface but never instantiated."""
+
+    def __init__(self, edit_obj=None):
+        self._pref_namespace = "LawCurve"
+        self._start_edit(edit_obj,
+                         "Create law curve" if edit_obj is None
+                         else "Edit law curve",
+                         lambda: parametric.make_surface("LawCurve",
+                                                         self.doc))
+        self.form = QtWidgets.QWidget()
+        self.form.setWindowTitle("Railform – Law curve")
+        lay = QtWidgets.QVBoxLayout(self.form)
+        lay.addWidget(QtWidgets.QLabel(
+            "Drag stations on the graph (parameter 0→1 along the edge, "
+            "radius on Y). Click empty space to add, right-click a "
+            "station to delete."))
+
+        self.graph = LawCurveWidget(y_label="Radius (mm)",
+                                    y_min=0.0, y_max=10.0)
+        try:
+            pts = [(float(p.x), float(p.y))
+                   for p in (getattr(self.obj, "LawPoints", None) or [])]
+        except Exception:
+            pts = []
+        if pts:
+            self.graph.set_points(pts)
+        self.graph.on_change = self._on_law_changed
+        lay.addWidget(self.graph)
+
+        self._status = QtWidgets.QLabel("")
+        self._status.setWordWrap(True)
+        self._status.setStyleSheet(
+            "color:palette(mid);font-size:11px;padding:4px 0;")
+        lay.addWidget(self._status)
+
+        self.live = QtWidgets.QCheckBox("Live preview")
+        self.live.setChecked(True)
+        self._wire_live_checkbox(self.live, "LawCurve")
+        lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        self.recompute()
+
+    def _on_law_changed(self, pts):
+        try:
+            self.obj.LawPoints = [FreeCAD.Vector(float(t), float(v), 0.0)
+                                  for t, v in sorted(pts)]
+        except Exception:
+            return
+        self._schedule_recompute()  # debounced rebuild of the polyline
+
+    def _update_status(self):
+        try:
+            n = len(self.graph.points()) if getattr(self, "graph", None) \
+                else 0
+        except Exception:
+            n = 0
+        ok = n >= 2
+        self._status.setText(
+            "%d station(s) -- LawPoints feed variable-radius fillets "
+            "via their (t, value) list." % n if ok
+            else "A law curve needs at least 2 stations.")
+        self._status.setStyleSheet(
+            ("color:#7fae5a;" if ok else "color:#c08552;")
+            + "font-size:11px;padding:4px 0;")

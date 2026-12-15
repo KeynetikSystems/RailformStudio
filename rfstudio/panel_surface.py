@@ -20,11 +20,12 @@ except Exception:                     # older shim: widgets live in QtGui
     QtWidgets = QtGui
 
 from rfstudio import parametric
+from rfstudio import groups
 from rfstudio import panel_logic
 from rfstudio.panel_base import (
     _EditPanelBase, _CurveGroup, _selected_objects, _notify_overlay_unavailable,
     _CollapsibleGroup, _ShortcutHintBar, drop_callbacks, _status_label,
-    _std_buttons, _panel_error,
+    _std_buttons, _panel_error, _BusyCursor, _start_selection_watch,
 )
 from rfstudio.panel_lawcurve import LawCurveWidget
 
@@ -98,6 +99,7 @@ class SurfacePanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live)
         self._lay.addWidget(self.live)
 
         # Consumed input curves (Profiles/Boundaries/U+V curves/...) are
@@ -109,8 +111,7 @@ class SurfacePanel(_EditPanelBase):
         if hasattr(self.obj, "ShowInputs"):
             self.show_inputs = QtWidgets.QCheckBox("Show input curves")
             self.show_inputs.setChecked(bool(self.obj.ShowInputs))
-            self.show_inputs.toggled.connect(
-                lambda v: self._set("ShowInputs", v))
+            self.show_inputs.toggled.connect(self._on_show_inputs_toggled)
             self._lay.addWidget(self.show_inputs)
         else:
             self.show_inputs = None
@@ -165,24 +166,19 @@ class SurfacePanel(_EditPanelBase):
         obj = self.obj
         link_props = {p for p, _, _ in parametric.GROUPS[self.kind]}
         
-        # Match: wrap Samples/Scale in collapsible Advanced group
+        # Match: wrap Samples/Scale in collapsible Advanced group.
+        # (Previously this ALSO ran _add_int/_add_float for the same
+        # properties above the manual spins -- two widget sets firing
+        # _set -- and MatchSurfaceFP had no Samples/Scale properties at
+        # all, so the spins raised AttributeError and execute() ignored
+        # them anyway. The FP now declares both; one spin set only.)
         if self.kind == "Match":
             self.adv_match = _CollapsibleGroup("Advanced: samples / scale", collapsed=True)
-            for name in ("Samples", "Scale"):
-                if name in obj.PropertiesList and obj.getGroupOfProperty(name) == self.kind:
-                    tid = obj.getTypeIdOfProperty(name)
-                    if tid == "App::PropertyInteger":
-                        self._add_int(name)
-                    elif tid == "App::PropertyFloat":
-                        self._add_float(name)
-                    # Move the created widgets into the collapsible group
-                    # (they were added via _row -> _lay, so we need to move them)
-            # This is complex - let's use a simpler approach
-            # Instead, add the controls directly in the group
             self.adv_match.content_layout.addWidget(QtWidgets.QLabel("Samples"))
             self.samples = QtWidgets.QSpinBox()
             self.samples.setRange(4, 200)
-            self.samples.setValue(int(getattr(obj, "Samples", 24)))
+            self.samples.setKeyboardTracking(False)
+            self.samples.setValue(int(getattr(obj, "Samples", 24) or 24))
             self.samples.valueChanged.connect(lambda v: self._set("Samples", v))
             self.adv_match.content_layout.addWidget(self.samples)
 
@@ -190,7 +186,8 @@ class SurfacePanel(_EditPanelBase):
             self.scale = QtWidgets.QDoubleSpinBox()
             self.scale.setRange(0.1, 5.0)
             self.scale.setSingleStep(0.1)
-            self.scale.setValue(float(getattr(obj, "Scale", 1.0)))
+            self.scale.setKeyboardTracking(False)
+            self.scale.setValue(float(getattr(obj, "Scale", 1.0) or 1.0))
             self.adv_match.content_layout.addWidget(self.scale)
             self.scale.valueChanged.connect(lambda v: self._set("Scale", v))
             self._lay.addWidget(self.adv_match)
@@ -230,6 +227,17 @@ class SurfacePanel(_EditPanelBase):
         if opts.content_layout.count():
             self._lay.addWidget(opts)
 
+    def _on_show_inputs_toggled(self, v):
+        """Visibility-only change: flip the property and re-apply input
+        visibility directly instead of rebuilding the whole surface
+        via _set("ShowInputs", ...) on every click."""
+        try:
+            setattr(self.obj, "ShowInputs", bool(v))
+            groups.apply_input_visibility(
+                self.obj, [g.prop for g in self.groups])
+        except Exception:
+            pass
+
     def _row(self, label, widget):
         r = QtWidgets.QHBoxLayout()
         r.addWidget(QtWidgets.QLabel(label))
@@ -248,18 +256,19 @@ class SurfacePanel(_EditPanelBase):
         cb.addItems(self.obj.getEnumerationsOfProperty(name))
         cb.setCurrentText(str(getattr(self.obj, name)))
         cb.currentTextChanged.connect(
-            lambda v, n=name: self._set(n, v))
+            lambda v, n=name: self._set(n, v, immediate=True))
         self._row(name, cb)
 
     def _add_bool(self, name):
         cb = QtWidgets.QCheckBox()
         cb.setChecked(bool(getattr(self.obj, name)))
-        cb.toggled.connect(lambda v, n=name: self._set(n, v))
+        cb.toggled.connect(lambda v, n=name: self._set(n, v, immediate=True))
         self._row(name, cb)
 
     def _add_int(self, name):
         sb = QtWidgets.QSpinBox()
         sb.setRange(1, 8 if name == "MaxDegree" else 1000)
+        sb.setKeyboardTracking(False)  # commit-only: no rebuild per keystroke
         sb.setValue(int(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row(name, sb)
@@ -269,6 +278,7 @@ class SurfacePanel(_EditPanelBase):
         sb.setDecimals(3)
         sb.setRange(-1e6, 1e6)
         sb.setSingleStep(0.1)
+        sb.setKeyboardTracking(False)  # commit-only: no rebuild per keystroke
         sb.setValue(float(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row(name, sb)
@@ -281,6 +291,7 @@ class SurfacePanel(_EditPanelBase):
             sb.setDecimals(3)
             sb.setRange(-1e6, 1e6)
             sb.setSingleStep(0.1)
+            sb.setKeyboardTracking(False)  # commit-only
             sb.setValue(val)
             spins.append(sb)
 
@@ -335,17 +346,17 @@ class SurfacePanel(_EditPanelBase):
             if "Profiles" in group_map:
                 group_map["Profiles"].objs = list(p_objs)
                 group_map["Profiles"]._refresh()
-                group_map["Profiles"]._commit()
+                group_map["Profiles"]._commit(recompute=False)
             elif "UCurves" in group_map:
                 group_map["UCurves"].objs = list(p_objs)
                 group_map["UCurves"]._refresh()
-                group_map["UCurves"]._commit()
+                group_map["UCurves"]._commit(recompute=False)
 
             target_rail_group = group_map.get("Rails") or group_map.get("GuideRails") or group_map.get("VCurves")
             if target_rail_group is not None:
                 target_rail_group.objs = list(r_objs)
                 target_rail_group._refresh()
-                target_rail_group._commit()
+                target_rail_group._commit(recompute=False)
 
             untagged = [o for o in sel if o not in p_objs and o not in r_objs]
             if untagged:
@@ -353,13 +364,13 @@ class SurfacePanel(_EditPanelBase):
                     if not g.objs:
                         g.objs = list(untagged)
                         g._refresh()
-                        g._commit()
+                        g._commit(recompute=False)
                         break
         else:
             g = self.groups[0]
             g.objs = list(sel)
             g._refresh()
-            g._commit()
+            g._commit(recompute=False)
 
     def _update_mirror_weld_diagnostics(self):
         """MirrorGroup kind only: report how many of the current Sources
@@ -401,15 +412,12 @@ class SurfacePanel(_EditPanelBase):
             return
         try:
             from rfstudio import core
-            _rebuilt, report, chosen_ref = core.match_surface_to_references(
-                tgt_shp.Faces[0], refs,
-                continuity=str(getattr(self.obj, "Continuity", "G2")),
-                n=int(getattr(self.obj, "Samples", 24)),
-                scale=float(getattr(self.obj, "Scale", 1.0)))
-            grade = core.classify_continuity(report)
+            # execute() already recorded method/grade on the object --
+            # reading them avoids re-running the whole match per tick.
+            grade = str(getattr(self.obj, "MatchGrade", "") or "?")
             colors = {"G2": "#7fae5a", "G1": "#c08552", "G0": "#c08552",
                      "FAIL": "#c0392b"}
-            method = report.get("method", "sampled")
+            method = str(getattr(self.obj, "MatchMethod", "") or "sampled")
             if method == "exact_g1":
                 note = (" -- target's control net near the shared edge was "
                        "directly overwritten from the reference (2 rows: "
@@ -422,10 +430,8 @@ class SurfacePanel(_EditPanelBase):
                 note = (" -- rebuilt by sampled Hermite fit (no control-"
                         "net rows copied).")
             lbl.setText(
-                "Match method: <b>%s</b>, achieved: <b>%s</b> "
-                "(max G0=%.4f) against '%s'.%s"
-                % (method, grade, report["max_g0"],
-                   getattr(chosen_ref, "Label", "?"), note))
+                "Match method: <b>%s</b>, achieved: <b>%s</b>.%s"
+                % (method, grade, note))
             lbl.setStyleSheet(
                 "color:%s;font-size:11px;padding:2px 0;"
                 % colors.get(grade, "#9aa6b2"))
@@ -1138,9 +1144,9 @@ class LoftPanel(_EditPanelBase):
                 else:
                     self.profiles.objs.extend(sel)
                 self.profiles._refresh()
-                self.profiles._commit()
+                self.profiles._commit(recompute=False)
                 self.rails._refresh()
-                self.rails._commit()
+                self.rails._commit(recompute=False)
         self.recompute()
 
     # ---- build ---------------------------------------------------------- #
@@ -1204,10 +1210,12 @@ class LoftPanel(_EditPanelBase):
         check_row = QtWidgets.QHBoxLayout()
         self._chk_closed = QtWidgets.QCheckBox("Closed")
         self._chk_closed.setChecked(bool(getattr(self.obj, "Closed", False)))
-        self._chk_closed.toggled.connect(lambda v: self._set("Closed", v))
+        self._chk_closed.toggled.connect(
+            lambda v: self._set("Closed", v, immediate=True))
         self._chk_solid = QtWidgets.QCheckBox("Solid (capped)")
         self._chk_solid.setChecked(bool(getattr(self.obj, "Solid", False)))
-        self._chk_solid.toggled.connect(lambda v: self._set("Solid", v))
+        self._chk_solid.toggled.connect(
+            lambda v: self._set("Solid", v, immediate=True))
         check_row.addWidget(self._chk_closed)
         check_row.addStretch(1)
         check_row.addWidget(self._chk_solid)
@@ -1228,6 +1236,7 @@ class LoftPanel(_EditPanelBase):
         # Live preview
         self._live = QtWidgets.QCheckBox("Live preview")
         self._live.setChecked(True)
+        self._wire_live_checkbox(self._live)
         self._lay.addWidget(self._live)
 
         # See SurfacePanel's matching checkbox: Profiles/GuideRails get
@@ -1237,8 +1246,7 @@ class LoftPanel(_EditPanelBase):
         if hasattr(self.obj, "ShowInputs"):
             self.show_inputs = QtWidgets.QCheckBox("Show input curves")
             self.show_inputs.setChecked(bool(self.obj.ShowInputs))
-            self.show_inputs.toggled.connect(
-                lambda v: self._set("ShowInputs", v))
+            self.show_inputs.toggled.connect(self._on_show_inputs_toggled)
             self._lay.addWidget(self.show_inputs)
         else:
             self.show_inputs = None
@@ -1247,19 +1255,37 @@ class LoftPanel(_EditPanelBase):
         self._update_status()
 
     # ---- callbacks ------------------------------------------------------ #
+    def _on_show_inputs_toggled(self, v):
+        """Visibility-only: no geometry rebuild (see SurfacePanel)."""
+        try:
+            setattr(self.obj, "ShowInputs", bool(v))
+            groups.apply_input_visibility(
+                self.obj, ["Profiles", "GuideRails"])
+        except Exception:
+            pass
+
     def _on_continuity(self, btn):
         idx = self._cont_bg.id(btn)
         val = ("G0 (ruled)" if idx == 0 else "G1/G2 (smooth)")
-        self._set("Continuity", val)
+        self._set("Continuity", val, immediate=True)
 
     def _on_degree(self, v):
         self._deg_label.setText(str(v))
-        self._set("MaxDegree", v)
+        self._set("MaxDegree", v)  # debounced: drags coalesce (base _set)
 
     def _update_status(self):
         status = getattr(self, "_status", None)
         if status is None:
             return
+        # With guide rails present, execute() runs a rail sweep and
+        # ignores MaxDegree entirely -- dragging the slider used to
+        # rebuild the identical sweep per tick. Grey it out instead.
+        try:
+            has_rails = len(self.rails.objs) > 0
+            self._deg_slider.setEnabled(not has_rails)
+            self._deg_label.setEnabled(not has_rails)
+        except Exception:
+            pass
         lo, _hi = parametric.LIMITS.get("Loft", {}).get("Profiles", (None, None))
         ok, msg = panel_logic.loft_readiness(
             len(self.profiles.objs), len(self.rails.objs), lo)
@@ -1310,6 +1336,7 @@ class OffsetThickenPanel(_EditPanelBase):
         self.val.setDecimals(3)
         self.val.setRange(-1e5, 1e5)
         self.val.setSingleStep(0.5)
+        self.val.setKeyboardTracking(False)
         self.val.setValue(float(getattr(self.obj, prop)))
         val_row.addWidget(self.val)
         lay.addLayout(val_row)
@@ -1320,7 +1347,8 @@ class OffsetThickenPanel(_EditPanelBase):
             self.symmetric = QtWidgets.QCheckBox("Symmetric (split +-half)")
             self.symmetric.setChecked(bool(self.obj.Symmetric))
             lay.addWidget(self.symmetric)
-            self.symmetric.toggled.connect(lambda v: self._set("Symmetric", v))
+            self.symmetric.toggled.connect(
+                lambda v: self._set("Symmetric", v, immediate=True))
 
         tol_row = QtWidgets.QHBoxLayout()
         tol_row.addWidget(QtWidgets.QLabel("Tolerance"))
@@ -1328,6 +1356,7 @@ class OffsetThickenPanel(_EditPanelBase):
         self.tol.setDecimals(5)
         self.tol.setRange(1e-6, 1.0)
         self.tol.setSingleStep(1e-3)
+        self.tol.setKeyboardTracking(False)
         self.tol.setValue(float(self.obj.Tolerance))
         tol_row.addWidget(self.tol)
         lay.addLayout(tol_row)
@@ -1341,6 +1370,7 @@ class OffsetThickenPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live)
         lay.addWidget(self.live)
 
         if self.creating:
@@ -1355,6 +1385,8 @@ class OffsetThickenPanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign_source(self):
+        self._live_selection_target = self._assign_source
+        _start_selection_watch(self)
         sel = [o for o in _selected_objects() if o is not self.obj]
         if sel:
             self.obj.Source = sel[0]
@@ -1415,6 +1447,7 @@ class ShellPanel(_EditPanelBase):
         self.thk.setDecimals(3)
         self.thk.setRange(0.001, 1e5)
         self.thk.setSingleStep(0.5)
+        self.thk.setKeyboardTracking(False)
         self.thk.setValue(float(self.obj.Thickness))
         t_row.addWidget(self.thk)
         lay.addLayout(t_row)
@@ -1428,6 +1461,7 @@ class ShellPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live)
         lay.addWidget(self.live)
 
         self._update_status()
@@ -1443,6 +1477,8 @@ class ShellPanel(_EditPanelBase):
         return "%s (%d)" % (ref[0].Label, len(ref[1]))
 
     def _assign_solid(self):
+        self._live_selection_target = self._assign_solid
+        _start_selection_watch(self)
         sel = [o for o in _selected_objects() if o is not self.obj]
         if sel:
             self.obj.Source = sel[0]
@@ -1450,6 +1486,8 @@ class ShellPanel(_EditPanelBase):
             self.recompute()
 
     def _assign_faces(self):
+        self._live_selection_target = self._assign_faces
+        _start_selection_watch(self)
         names = []
         src = None
         for so in FreeCADGui.Selection.getSelectionEx():
@@ -1555,6 +1593,10 @@ class StitchShellPanel(object):
         self._lbl.setText("Surfaces: (none)")
 
     def _run(self):
+        with _BusyCursor():
+            self._run_stitch()
+
+    def _run_stitch(self):
         faces = []
         for o in self.objs:
             shp = getattr(o, "Shape", None)
@@ -1590,7 +1632,8 @@ class StitchShellPanel(object):
         self.status.setStyleSheet("color:%s;padding:6px 0;" % color)
 
     def getStandardButtons(self):
-        return int(QtWidgets.QDialogButtonBox.Close)
+        btns = QtWidgets.QDialogButtonBox.Close
+        return int(getattr(btns, "value", btns))  # PySide6 flag enum
 
     def accept(self):
         try:
@@ -1641,6 +1684,7 @@ class BlendSurfPanel(_EditPanelBase):
         self.adv_blend.content_layout.addWidget(QtWidgets.QLabel("Samples"))
         self.samples = QtWidgets.QSpinBox()
         self.samples.setRange(4, 200)
+        self.samples.setKeyboardTracking(False)
         self.samples.setValue(int(self.obj.Samples))
         self.samples.valueChanged.connect(lambda v: self._set("Samples", v))
         self.adv_blend.content_layout.addWidget(self.samples)
@@ -1649,6 +1693,7 @@ class BlendSurfPanel(_EditPanelBase):
         self.scale = QtWidgets.QDoubleSpinBox()
         self.scale.setRange(0.1, 5.0)
         self.scale.setSingleStep(0.1)
+        self.scale.setKeyboardTracking(False)
         self.scale.setValue(float(self.obj.Scale))
         self.adv_blend.content_layout.addWidget(self.scale)
         self.scale.valueChanged.connect(lambda v: self._set("Scale", v))
@@ -1681,6 +1726,14 @@ class BlendSurfPanel(_EditPanelBase):
             "font-size:11px;padding:2px 0;")
         lay.addWidget(self._continuity_lbl)
 
+        # This panel previously had NO live toggle at all (the guard then
+        # always recomputes) -- for the most expensive spin edits in the
+        # workbench, that left no way to batch Samples/Scale changes.
+        self.live = QtWidgets.QCheckBox("Live preview")
+        self.live.setChecked(True)
+        self._wire_live_checkbox(self.live)
+        lay.addWidget(self.live)
+
         if self.creating:
             self._prefill()
         self.recompute()
@@ -1690,6 +1743,11 @@ class BlendSurfPanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign(self, slot, lbl):
+        # Register as the live-selection target: after clicking this
+        # slot's button once, viewport picks keep filling THIS slot.
+        self._live_selection_target = (
+            lambda s=slot, l=lbl: self._assign(s, l))
+        _start_selection_watch(self)
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()
                if getattr(s.Object, "Shape", None) and s.Object.Shape.Faces]
         if sel:
@@ -2048,6 +2106,7 @@ class PolylineFilletPanel(_EditPanelBase):
         self.rad.setDecimals(3)
         self.rad.setRange(0.001, 1e5)
         self.rad.setSingleStep(0.5)
+        self.rad.setKeyboardTracking(False)
         if self._inplace:
             self.rad.setValue(next(
                 (r for r in (self.obj.Fillets or []) if r > 0), 5.0))
@@ -2255,8 +2314,7 @@ class JoinCurvePanel(_EditPanelBase):
 
         self.show_inputs = QtWidgets.QCheckBox("Keep source curves visible")
         self.show_inputs.setChecked(bool(getattr(self.obj, "ShowInputs", False)))
-        self.show_inputs.stateChanged.connect(
-            lambda s: self._set("ShowInputs", bool(s)))
+        self.show_inputs.stateChanged.connect(self._on_show_inputs)
         lay.addWidget(self.show_inputs)
 
         self._status = QtWidgets.QLabel("")
@@ -2271,6 +2329,14 @@ class JoinCurvePanel(_EditPanelBase):
         lay.addWidget(self.live)
 
         self.recompute()
+
+    def _on_show_inputs(self, state):
+        """Visibility-only toggle (no join rebuild)."""
+        try:
+            setattr(self.obj, "ShowInputs", bool(state))
+            groups.apply_input_visibility(self.obj, ["Sources"])
+        except Exception:
+            pass
 
     def _curves_in_selection(self):
         out = []
@@ -2354,6 +2420,7 @@ class BlendSurfClosedPanel(_EditPanelBase):
         self.scale = QtWidgets.QDoubleSpinBox()
         self.scale.setRange(0.1, 5.0)
         self.scale.setSingleStep(0.1)
+        self.scale.setKeyboardTracking(False)
         self.scale.setValue(float(self.obj.Scale))
         s_row.addWidget(self.scale)
         lay.addLayout(s_row)
@@ -2363,6 +2430,7 @@ class BlendSurfClosedPanel(_EditPanelBase):
         n_row.addWidget(QtWidgets.QLabel("Cross-section samples"))
         self.samples = QtWidgets.QSpinBox()
         self.samples.setRange(6, 200)
+        self.samples.setKeyboardTracking(False)
         self.samples.setValue(int(self.obj.Samples))
         n_row.addWidget(self.samples)
         lay.addLayout(n_row)
@@ -2496,6 +2564,7 @@ class TrimByIntersectionPanel(_EditPanelBase):
         self.tol.setDecimals(6)
         self.tol.setRange(1e-7, 1.0)
         self.tol.setSingleStep(1e-4)
+        self.tol.setKeyboardTracking(False)
         self.tol.setValue(float(self.obj.Tolerance))
         t_row.addWidget(self.tol)
         lay.addLayout(t_row)
@@ -2521,6 +2590,9 @@ class TrimByIntersectionPanel(_EditPanelBase):
         return o.Label if o else "(none)"
 
     def _assign(self, slot, lbl):
+        self._live_selection_target = (
+            lambda s=slot, l=lbl: self._assign(s, l))
+        _start_selection_watch(self)
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()
                if getattr(s.Object, "Shape", None) and s.Object.Shape.Faces
                and s.Object is not self.obj]
