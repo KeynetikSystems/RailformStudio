@@ -10,7 +10,7 @@ fresh `Unreleased` section above it.
 
 ## Unreleased
 
-## 0.1.1 - 2026-11-07
+## 0.1.1 - 2026-12-15
 
 ### Added (Section extraction)
 - `core.extract_iso_curves` + **Extract sections** (`RFS_ExtractSections`): live cross-section (constant-U) or rail-wise (constant-V) curves from any sweep, loft or pipe; even in parameter or arc length, optional end curves. **Sections to curves** (`RFS_SectionCurves`) splits them into live `SectionCurve` objects tagged Profile / GuideRail for Loft / SweepN. Round trip through the N-rail sweep is exact (~1e-5) for 3+ rails.
@@ -116,6 +116,12 @@ fresh `Unreleased` section above it.
   surface dipping to x = -0.014). Refinement is now accepted only when it
   is measurably better than the best sample, so boundary projections are
   exact again while sub-sample station refinement is kept.
+
+### Fixed (release hygiene, 2026-12-15)
+- CI actually runs now: `.github/workflows/test.yml` referenced a non-existent action (`freecad/freecad-github-actions`, 404 — every run failed in 0s with no jobs). Replaced with the official FreeCAD 1.1.0 AppImage on Ubuntu; the mocked-Qt suites run under stock `python3`.
+- Test runners fail loudly: `test_core.py` / `test_panel_logic.py` count failures and `sys.exit(1)` (previously exit 0 with FAIL lines); `test_bezier_handles.py` no longer hides behind a `__main__` guard that freecadcmd defeats (it ran zero tests while reporting success). Making the runners honest exposed a real bug: `panel_logic.point_involved_constraints` returned `{}` whenever `rfstudio.core` could not import (stock interpreter), silently zeroing every point's DOF rank — it now falls back to a local mirror of `_constraint_point_indices`.
+- `test_gui_commands.py` is tracked again (was gitignored); `issues.md` restored with #7/#11 marked done so the many `issues.md #N` references in code/CHANGELOG resolve; the duplicate `railform_studio_icons/` bundle (tree + zip duplicating `resources/rfs_*.svg`) removed; `*.FCStd` gitignored.
+- `package.xml` floor raised 1.0 → 1.1 (1.0 was never verified) and `<date>` corrected to the actual release date; README install/tested sections updated (Addon Index route is an issue to FreeCAD/Addons, not a search listing — yet).
 
 ## 0.1.0 — 2026-10-24
 

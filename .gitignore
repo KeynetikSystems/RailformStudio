@@ -14,11 +14,10 @@ rfstudio/native/*.lib
 # FreeCAD scratch / recovery files
 *.FCStd1
 *.FCBak
-gui_commands_probe.FCStd
+*.FCStd
 
 # Local-only working documents (not part of the published workbench)
 Refined_Grant_Proposal.md
-test_gui_commands.py
 commit_msg.txt
 test_basic.py
 
@@ -40,5 +39,4 @@ Thumbs.db
 .DS_Store
 
 # Design working documents (kept local-only, not published)
-issues.md
 MULTIRAIL_SWEEP.md

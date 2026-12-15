@@ -3,7 +3,7 @@
   <name>Railform Studio</name>
   <description>Curated curve-to-surface workbench for automotive-grade modeling. Ships native OCCT implementations of every curated action, so it runs fully standalone; the Curves workbench is an optional fallback engine for a few selections. Adds a workflow-ordered UX and Blender Railform rail import.</description>
   <version>0.1.1</version>
-  <date>2026-11-07</date>
+  <date>2026-12-15</date>
   <maintainer email="fkemuntoh@gmail.com">Kelvin</maintainer>
   <license file="LICENSE">GPL-3.0-or-later</license>
   <url type="repository" branch="main">https://github.com/KeynetikSystems/RailformStudio</url>
@@ -15,10 +15,11 @@
   <tag>curve</tag>
   <tag>automotive</tag>
   <tag>class-a</tag>
-  <!-- The APIs used are all 1.0-era; freecadmin is kept at 1.0 as the
-       declared floor. This has only been exercised against FreeCAD 1.1 —
-       if an issue surfaces on 1.0, raise the floor instead. -->
-  <freecadmin>1.0</freecadmin>
+  <!-- Floor is 1.1: that is what the workbench is exercised on
+       (1.1.4 on Windows, 1.1.0 AppImage in CI, 26.3 spot-checked).
+       The earlier 1.0 floor was aspirational and never verified;
+       0.1.1 drops the claim instead of shipping it untested. -->
+  <freecadmin>1.1</freecadmin>
   <content>
     <workbench>
       <classname>RailformStudioWorkbench</classname>

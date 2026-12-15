@@ -14,18 +14,24 @@ surfaced from its boundary curves.*
 
 ## Install
 
-**Via the Addon Manager (recommended)** — in FreeCAD, open *Tools → Addon
-Manager*, search for **Railform Studio**, install, then restart FreeCAD and
-pick **Railform Studio** in the workbench dropdown.
-
 **Manually** — clone or download this repository into your FreeCAD user `Mod`
 folder (shown in *Preferences → General → Paths*, e.g. on Windows
 `%APPDATA%\FreeCAD\Mod\`) so that `InitGui.py` sits directly under
 `Mod/RailformStudio/`. Restart FreeCAD and select the workbench.
 
-**Requirements:** FreeCAD 1.0 or newer (developed and exercised on FreeCAD
-1.1). Geometry is pure OCCT via `Part` — no mandatory third-party workbench;
-the optional Curves workbench enables a few fallback engines only.
+**Via the Addon Manager** — Railform Studio is not yet in the official
+Addon Index, so add it as a custom repository: *Tools → Addon Manager →
+Settings → Custom Repositories*, add
+`https://github.com/KeynetikSystems/RailformStudio`, then install
+**Railform Studio** from the list and restart FreeCAD. (Index submission
+has been filed with FreeCAD/Addons; until it is accepted, this manual
+route is the way.)
+
+**Requirements:** FreeCAD 1.1 or newer (developed and exercised on 1.1.4;
+the 1.0 floor from early drafts was never verified and is dropped in
+0.1.1 — see `package.xml`). Geometry is pure OCCT via `Part` — no
+mandatory third-party workbench; the optional Curves workbench enables
+a few fallback engines only.
 
 ## Quick start
 
@@ -126,12 +132,14 @@ properties:
 
 | FreeCAD | OS | Status |
 |---|---|---|
-| **1.1.4** | Windows 11 | **Tested.** Headless suites (`test_core.py`, `test_panel_logic.py`, `test_panel_base.py`, `test_bezier_handles.py`, `test_provider_chains.py`, `rfstudio/test_gui_imports.py`) and the real-GUI command test (`test_gui_commands.py`, 123/123) all pass. |
-| 1.0.x | any | **Not tested.** `package.xml` declares 1.0 as the floor because the APIs used are 1.0-era; treat 1.0 as unverified. |
-| Linux / macOS | — | **Not tested** locally. A GitHub Actions workflow (`.github/workflows/test.yml`) runs the headless suites on Ubuntu with FreeCAD 1.1 for PRs to `main`. |
+| **1.1.4** | Windows 11 | **Tested.** Headless suites (`test_core.py`, `test_panel_logic.py`, `test_panel_base.py`, `test_bezier_handles.py`, `test_provider_chains.py`, `rfstudio/test_gui_imports.py`) all pass — and exit nonzero on failure, so CI can trust them. The real-GUI command test (`test_gui_commands.py`, 134/134 checks on 2026-12-15) is tracked in this repo; run it manually with `freecad.exe`. |
+| **26.3.0** | Windows 11 | **Spot-checked 2026-12-15.** `test_core.py`, `test_panel_logic.py` and `test_bezier_handles.py` pass. |
+| 1.1.0 (AppImage) | Ubuntu (GitHub Actions) | **CI.** `.github/workflows/test.yml` downloads the official 1.1.0 AppImage and runs the headless suites on every push/PR to `main`; the mocked-Qt suites run under stock `python3`. |
+| 1.0.x | any | **Not supported.** `package.xml` floor raised to 1.1 in 0.1.1; 1.0 was never verified. |
+| macOS | — | **Not tested.** (Local runs are Windows; Linux cover is CI-only.) |
 
 The demo script above has only been run headless; the GUI viewport has not
-been screenshot-verified.
+been screenshot-verified on a clean profile.
 
 ## Features
 
@@ -200,10 +208,13 @@ a typical Windows install path, adjust to yours:
 ```powershell
 & "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_core.py
 & "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_panel_logic.py
+& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_bezier_handles.py
+& "C:\Program Files\FreeCAD 1.1\bin\freecadcmd.exe" test_provider_chains.py
 python rfstudio\test_gui_imports.py        # GUI static smoke (<1s, no FreeCAD)
 python test_panel_base.py                  # panel scaffolding (mocked Qt)
 ```
-Expect `core tests done` / `panel_logic tests done` with no `FAIL` lines, and
+Expect `core tests done (0 failures)` / `panel_logic tests done (0 failures)`
+with no `FAIL` lines (the suites now exit nonzero if anything fails), and
 `All checks passed (27 modules, ...)` from the GUI harness. That harness fakes
 FreeCAD/Qt/Coin and statically checks the whole panel layer — mocked imports,
 undefined self-calls, bare undefined names, cross-module references,
