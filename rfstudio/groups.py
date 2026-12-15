@@ -70,17 +70,63 @@ def add_to_group(obj, category):
             % (getattr(obj, "Label", obj.Name), label, exc))
 
 
+# Deferred visibility writes, per document name. See set_inputs_visibility.
+_pending_visibility: "dict[str, dict[str, tuple[object, bool]]]" = {}
+_flush_scheduled: "dict[str, bool]" = {}
+
+
 def set_inputs_visibility(link_objs, visible):
     """Show/hide a list of linked FreeCAD objects (the raw curves/
     surfaces a parametric object consumes). Best-effort per object -- a
     missing ViewObject (e.g. headless) must not abort the rest of the
-    list."""
-    for o in link_objs or []:
-        vobj = getattr(o, "ViewObject", None)
+    list.
+
+    DEFERRED on purpose: this is called from the end of a feature's
+    execute(), i.e. from inside a recompute, and writing
+    ViewObject.Visibility there mutates VIEW state while the document is
+    mid-recompute. That is how nested view updates start, and in the worst
+    case re-entrant recomputes -- the same family of bug as the task-panel
+    freeze documented in CHANGELOG 0.1.1. The writes are coalesced per
+    document and pushed to a zero-shot Qt tick, after the recompute stack
+    has unwound. Headless there are no ViewObjects, so this is a no-op.
+    """
+    objs = [o for o in (link_objs or []) if getattr(o, "ViewObject", None)]
+    if not objs or not FreeCAD.GuiUp:
+        return
+    doc = getattr(objs[0], "Document", None)
+    if doc is None:
+        return
+    pending = _pending_visibility.setdefault(doc.Name, {})
+    for o in objs:
+        pending[o.Name] = (o, bool(visible))
+    _schedule_visibility_flush(doc)
+
+
+def _schedule_visibility_flush(doc):
+    """Coalesce: any number of calls while one tick is pending result in a
+    single flush."""
+    if _flush_scheduled.get(doc.Name):
+        return
+    _flush_scheduled[doc.Name] = True
+    try:
+        from PySide import QtCore
+        QtCore.QTimer.singleShot(0, lambda: _flush_visibility(doc))
+    except Exception:
+        _flush_visibility(doc)
+
+
+def _flush_visibility(doc):
+    """Apply the pending visibility writes for one document. Objects that
+    vanished in the meantime (deleted between tick and flush) are skipped."""
+    _flush_scheduled.pop(doc.Name, None)
+    pending = _pending_visibility.pop(doc.Name, {})
+    for _name, (obj, visible) in pending.items():
+        vobj = getattr(obj, "ViewObject", None)
         if vobj is None:
             continue
         try:
-            vobj.Visibility = bool(visible)
+            if bool(vobj.Visibility) != visible:
+                vobj.Visibility = visible
         except Exception:
             pass
 

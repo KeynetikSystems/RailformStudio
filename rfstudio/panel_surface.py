@@ -321,10 +321,6 @@ class SurfacePanel(_EditPanelBase):
 
 
     # ---- behaviour ------------------------------------------------------ #
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
     def _prefill_from_selection(self):
         sel = [o for o in _selected_objects() if o is not self.obj]
         if not sel or not self.groups:
@@ -364,17 +360,6 @@ class SurfacePanel(_EditPanelBase):
             g.objs = list(sel)
             g._refresh()
             g._commit()
-
-    def recompute(self, gui=True):
-        if getattr(self, "live", None) is None or self.live.isChecked():
-            self._recompute_obj()
-            if gui:
-                self._defer_gui_update()
-        self._update_status()
-        if self.kind == "Match" and getattr(self, "_match_diag", None) is not None:
-            self._update_match_diagnostics()
-        if self.kind == "MirrorGroup" and getattr(self, "_mirror_weld_diag", None) is not None:
-            self._update_mirror_weld_diagnostics()
 
     def _update_mirror_weld_diagnostics(self):
         """MirrorGroup kind only: report how many of the current Sources
@@ -460,7 +445,16 @@ class SurfacePanel(_EditPanelBase):
         empty viewport. The actual pass/fail logic lives in
         panel_logic.readiness (headlessly testable); this method only
         owns the widget update.
+
+        Kind-specific diagnostics (Match method/grade, MirrorGroup weld
+        count) ride along here too: they used to be called from this panel's
+        own recompute() override, and the shared one in
+        panel_base._RecomputeGuard now owns that call sequence.
         """
+        if self.kind == "Match":
+            self._update_match_diagnostics()
+        elif self.kind == "MirrorGroup":
+            self._update_mirror_weld_diagnostics()
         status = getattr(self, "_status", None)
         if status is None or not self.groups:
             return
@@ -1262,16 +1256,6 @@ class LoftPanel(_EditPanelBase):
         self._deg_label.setText(str(v))
         self._set("MaxDegree", v)
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        if self._live is None or self._live.isChecked():
-            self._recompute_obj()
-            self._defer_gui_update()
-        self._update_status()
-
     def _update_status(self):
         status = getattr(self, "_status", None)
         if status is None:
@@ -1377,21 +1361,7 @@ class OffsetThickenPanel(_EditPanelBase):
             self._src_lbl.setText("Source: " + self._name())
             self.recompute()
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         has_src = bool(getattr(self.obj, "Source", None))
         shp = getattr(self.obj, "Shape", None)
         shape_ok = shp is not None and not shp.isNull()
@@ -1491,23 +1461,6 @@ class ShellPanel(_EditPanelBase):
             self.obj.FacesToRemove = (src, names)
             self._face_lbl.setText("Faces to remove: " + self._face_name())
             self.recompute()
-
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
-        self._update_status()
 
     def _update_status(self):
         has_source = bool(getattr(self.obj, "Source", None))
@@ -1753,10 +1706,6 @@ class BlendSurfPanel(_EditPanelBase):
         if len(sel) >= 2:
             self.obj.FaceB = sel[1]
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
     def _update_continuity(self):
         """Measure the ACHIEVED continuity (not just the requested
         Continuity setting) against both source faces, via
@@ -1795,16 +1744,7 @@ class BlendSurfPanel(_EditPanelBase):
             lbl.setText("Continuity check failed: %s" % exc)
             lbl.setStyleSheet("color:palette(mid);font-size:11px;padding:2px 0;")
 
-    def recompute(self):
-        try:
-            self._recompute_obj()
-        except Exception as exc:
-            self._status.setText("Failed: %s" % exc)
-            self._status.setStyleSheet(
-                "color:#c0392b;font-size:11px;padding:4px 0;")
-            self._defer_gui_update()
-            return
-        self._defer_gui_update()
+    def _update_status(self):
         ok, msg = panel_logic.blend_readiness(
             bool(self.obj.FaceA) and bool(self.obj.FaceB))
         self._status.setText(msg)
@@ -2229,27 +2169,15 @@ class PolylineFilletPanel(_EditPanelBase):
             editor.on_commit = self._update_status
             self._corner_editor = editor
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self, *_a):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
+        # Keep the in-viewport corner handles in step with the rebuilt wire
+        # (this used to sit in a recompute() override, before the shared
+        # panel_base._RecomputeGuard.recompute took that job over).
         if getattr(self, "_corner_editor", None) is not None:
             try:
                 self._corner_editor._refresh_markers()
             except Exception:
                 pass
-        self._update_status()
-
-    def _update_status(self):
         if self._inplace:
             sh = getattr(self.obj, "Shape", None)
             if sh is None or sh.isNull():
@@ -2365,21 +2293,6 @@ class JoinCurvePanel(_EditPanelBase):
             self.obj.Sources = srcs
             self._src_lbl.setText(self._src_text())
             self.recompute()
-
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self, *_a):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
-        self._update_status()
 
     def _update_status(self):
         srcs = getattr(self.obj, "Sources", None) or []
@@ -2500,21 +2413,7 @@ class BlendSurfClosedPanel(_EditPanelBase):
         if sel:
             self.obj.Faces = list(sel)
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         n = len(list(getattr(self.obj, "Faces", []) or []))
         if n < 3:
             self._status.setText(
@@ -2639,21 +2538,7 @@ class TrimByIntersectionPanel(_EditPanelBase):
         if len(sel) >= 2:
             self.obj.FaceB = sel[1]
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         ok = bool(self.obj.FaceA) and bool(self.obj.FaceB)
         self._status.setText(
             "Ready." if ok else "Pick two faces to intersect and trim.")

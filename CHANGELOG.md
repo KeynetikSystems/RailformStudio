@@ -10,6 +10,61 @@ fresh `Unreleased` section above it.
 
 ## Unreleased
 
+### Added (recompute outcome reporting: a failed feature is now visible)
+- Every feature (`Loft`, `Gordon`, `Coons`, `Sweep`, `SweepN`, `Fill`,
+  `Match`, `Offset`, `Thicken`, `Shell`, `ExtendSurf`, `BlendSurf`,
+  `BlendSurfClosed`, `N-sided`, `Sections`, `SectionCurve`, and every curve
+  kind) carries a read-only **`Status`** property naming the outcome of its
+  last recompute: `OK`, a plain-language reason like `a two-rail sweep needs
+  exactly 2 rails (have 1)`, `Built with warning: ...` when the build succeeded
+  by a degraded route (guide-rail sweep falling back to a plain loft, a
+  requested weld that failed), or `Failed: <reason>`.
+- **A feature that could not build now has an EMPTY Shape.** It used to keep
+  the shape from its previous recompute, so a failed edit left a surface in the
+  viewport that no longer corresponded to the inputs, with the object looking
+  healthy in the tree. An honest empty plus a reason beats a stale surface.
+- New `rfstudio/feature_status.py` (Gui-free) holds the machinery
+  (`reported_feature`, `built_with_warning`, `ensure_status_props`) so
+  `test_core.py` can verify it headlessly; the 25 `execute()` methods in
+  `parametric.py` all route through it. Old documents get the property via
+  `onDocumentRestored`.
+- Tests: `test_feature_status_reports_every_outcome` (decorator contract:
+  OK / failed / incomplete / warned), `test_parametric_features_report_status_integration`
+  (a real Sweep: empty -> explains what is missing, complete -> `OK` + a face,
+  then broken -> drops the stale surface), `test_input_visibility_is_gui_safe_headless`.
+
+### Removed (properties that did nothing)
+- `Sweep` no longer carries `Blending`, `Parametrization` or `Extend`. The
+  native two-rail skin never read them (`core.two_rail_sweep` builds
+  deterministically between the rails), so they were knobs that only cost a
+  recompute and a persisted value when touched. Saved documents drop the
+  leftovers on restore (`OBSOLETE_PROPS` + `groups._drop_obsolete_props`).
+- `core.curves._run_clean_patch` and `_grid_weights_from_selection`: dead (no
+  caller), imported `FreeCADGui` inside the Gui-free core, and the former
+  called a `_grid_points_from_selection` that does not exist anywhere, so it
+  raised `NameError` on its first executable line.
+- `parametric._two_rail_sweep`: dead shim kept only to accept the three dropped
+  arguments.
+
+### Fixed (GUI robustness)
+- **Input curves are hidden AFTER the recompute, not during it.**
+  `groups.set_inputs_visibility` used to write `ViewObject.Visibility` straight
+  from the end of `execute()`, i.e. view state mutated while the document was
+  mid-recompute -- the same family of re-entrancy as the task-panel freeze in
+  0.1.1. Writes are now coalesced per document and pushed to a zero-shot Qt
+  tick; headless it is a no-op.
+- **One recompute path for every task panel** (`panel_base._RecomputeGuard`
+  `recompute` / `_set` / `_update_status` / `_show_recompute_error`), replacing
+  ~20 hand-maintained copies. The copies had drifted: `OffsetThickenPanel`,
+  `ShellPanel`, `BooleanPanel` and friends caught a geometry failure and showed
+  `Failed: ...`, while **`LoftPanel` and `SurfacePanel` let the exception escape
+  into a Qt slot** with no on-screen explanation at all. Per-panel status
+  wording moved into `_update_status()`; panels without a status label
+  (`CurvePanel`, the one-shot dialogs) report a failure on the status bar plus
+  the Report view.
+- `MirrorPanel._set` keeps its "Pick from model" plane-picker behaviour but now
+  delegates the ordinary write path to the shared `_set`.
+
 ## 0.1.1 - 2026-12-15
 
 ### Added (Section extraction)

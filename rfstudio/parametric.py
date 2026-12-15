@@ -43,6 +43,20 @@ _KIND_ICON = {
 }
 
 
+def _drop_obsolete_props(obj, names):
+    """Remove properties the class no longer defines. They survive in saved
+    documents (FreeCAD restores every property it finds) and would otherwise
+    sit in the property editor as controls nothing reads."""
+    props = obj.PropertiesList
+    for name in names:
+        if name not in props:
+            continue
+        try:
+            obj.removeProperty(name)
+        except Exception:
+            pass
+
+
 def _kind_icon(kind, fallback):
     """Absolute path to the icon for `kind`, or `fallback` if unknown/missing."""
     path = _icon(_KIND_ICON.get(kind, fallback))
@@ -63,20 +77,10 @@ def _first_face(obj):
     return shp.Faces[0]
 
 
-def _two_rail_sweep(rail1, rail2, profiles, blending="Blend",
-                    profile_samples=20, rail_samples=40,
-                    parametrization=0.0, extend=False):
-    """Native two-rail sweep (our own OCCT skin -- no Curves/libS2R).
-
-    Skins the profile curves between the two rails. blending / parametrization /
-    extend are accepted for property/API compatibility but the native skin is
-    deterministic and does not use them. This replaces the old libS2R path,
-    which inverted a per-station frame matrix that goes singular whenever the
-    two rails lack a compatible shared parametrization ('Cannot invert singular
-    matrix')."""
-    return core.two_rail_sweep(rail1, rail2, list(profiles),
-                               n_rail=int(rail_samples),
-                               n_prof=int(profile_samples))
+# (The old _two_rail_sweep shim is gone: it existed only to keep the
+# blending/parametrization/extend arguments alive after the native skin
+# replaced libS2R, and nothing ever called it. The Sweep object calls
+# core.two_rail_sweep directly.)
 
 
 # --------------------------------------------------------------------------- #
@@ -92,6 +96,16 @@ class _BaseFP(object):
     def onChanged(self, obj, prop):
         pass
 
+    def onDocumentRestored(self, obj):
+        """Documents saved before a property existed get it here. FreeCAD
+        does NOT re-run __init__ on load, so every property added to a class
+        needs this hook or old files silently lack it (see the Schedule /
+        Status/Thickness groups below)."""
+        try:
+            _ensure_status_props(obj)
+        except Exception:
+            pass
+
     def compute(self, obj, points):
         """Pure preview hook: build a Part.Shape from a CANDIDATE point
         list (e.g. mid-drag, before the point is committed to obj.Points)
@@ -104,6 +118,19 @@ class _BaseFP(object):
         ApproxCurve/Polyline/BezierCurve) override this below.
         """
         return None
+
+
+# --------------------------------------------------------------------------- #
+# Recompute outcome reporting (Status property + shape clearing).
+#
+# The machinery lives in rfstudio.feature_status, which is Gui-free so
+# test_core.py can verify it headlessly. These aliases keep the call sites in
+# this module (and any code that imported them from here) unchanged.
+from rfstudio.feature_status import (
+    built_with_warning as _built_with_warning,
+    ensure_status_props as _ensure_status_props,
+    reported_feature as _reported_feature,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -147,6 +174,14 @@ def _thickness_surface_feature(cls):
     def onDocumentRestored(self, obj):
         try:
             _ensure_thickness_props(obj)
+            _ensure_status_props(obj)
+        except Exception:
+            pass
+        # Classes may retire properties (see Sweep2RailFP.OBSOLETE_PROPS):
+        # drop the leftovers here, since FreeCAD restores every property
+        # found in the saved file whether or not the class still declares it.
+        try:
+            _drop_obsolete_props(obj, getattr(cls, "OBSOLETE_PROPS", ()))
         except Exception:
             pass
 
@@ -182,6 +217,7 @@ def _thickness_surface_feature(cls):
 
 
 @_thickness_surface_feature
+@_reported_feature
 class LoftFP(_BaseFP):
     Kind = "Loft"
 
@@ -208,14 +244,17 @@ class LoftFP(_BaseFP):
         obj.ShowInputs = False
 
     def execute(self, obj):
-        # GuideRails: if two are present use the two-rail sweep as loft
+        # GuideRails: one rail = pipe sweep, two = two-rail sweep, 3+ = the
+        # anchored multi-rail sweep. Any of those failing falls back to a
+        # plain loft through the profiles (recorded as a warning, not a
+        # silent success).
         rails = [e for e in (_first_edge(o) for o in (obj.GuideRails or []))
                  if e]
         profiles = [e for e in (_first_edge(o) for o in (obj.Profiles or []))
                     if e]
-        if len(profiles) < 1:
-            return
-        if rails and profiles:
+        if not profiles:
+            return "add at least one profile curve to loft through"
+        if rails:
             try:
                 if len(rails) == 1:
                     obj.Shape = core.single_rail_sweep(
@@ -228,15 +267,19 @@ class LoftFP(_BaseFP):
                     obj.Shape = core.multi_rail_sweep(
                         rails, profiles, n_rail=40, n_prof=20)
                 groups.apply_input_visibility(obj, ["Profiles", "GuideRails"])
-                return
+                return None
             except Exception as exc:
+                _built_with_warning(
+                    obj, "guide-rail sweep failed (%s), so this is a plain "
+                         "loft through the profiles" % exc)
                 FreeCAD.Console.PrintWarning(
                     "Railform Loft: guide-rail sweep failed (%s), "
                     "falling back to plain loft.\n" % exc)
         shapes = [o.Shape for o in (obj.Profiles or [])
                   if getattr(o, "Shape", None)]
         if len(shapes) < 2:
-            return
+            return ("a Loft needs at least 2 profiles (have %d) -- add "
+                    "another profile curve" % len(shapes))
         obj.Shape = core.loft(
             shapes,
             solid=bool(obj.Solid),
@@ -247,6 +290,7 @@ class LoftFP(_BaseFP):
 
 
 @_thickness_surface_feature
+@_reported_feature
 class GordonFP(_BaseFP):
     Kind = "Gordon"
 
@@ -269,16 +313,16 @@ class GordonFP(_BaseFP):
         u = [e for e in (_first_edge(o) for o in obj.UCurves) if e]
         v = [e for e in (_first_edge(o) for o in obj.VCurves) if e]
         if len(u) < 2 or len(v) < 2:
-            return
-        try:
-            obj.Shape = core.gordon_network(u, v,
-                                           samples_per_curve=int(obj.Samples))
-            groups.apply_input_visibility(obj, ["UCurves", "VCurves"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Gordon: %s\n" % exc)
+            return ("a Gordon surface needs at least 2 U curves and 2 V "
+                    "curves (have %d U, %d V)" % (len(u), len(v)))
+        obj.Shape = core.gordon_network(u, v,
+                                        samples_per_curve=int(obj.Samples))
+        groups.apply_input_visibility(obj, ["UCurves", "VCurves"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class CoonsFP(_BaseFP):
     Kind = "Coons"
 
@@ -297,12 +341,15 @@ class CoonsFP(_BaseFP):
     def execute(self, obj):
         edges = [e for e in (_first_edge(o) for o in obj.Boundaries) if e]
         if len(edges) != 4:
-            return
+            return ("a Coons patch needs exactly 4 boundary curves (have "
+                    "%d)" % len(edges))
         obj.Shape = core.coons_patch(edges, n=int(obj.Samples))
         groups.apply_input_visibility(obj, ["Boundaries"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class Sweep2RailFP(_BaseFP):
     Kind = "Sweep"
 
@@ -314,42 +361,42 @@ class Sweep2RailFP(_BaseFP):
                         "Second (guide) rail — use exactly one curve")
         obj.addProperty("App::PropertyLinkList", "Profiles", "Sweep",
                         "Cross-section curves (at least one)")
-        obj.addProperty("App::PropertyEnumeration", "Blending", "Sweep",
-                        "Blending method across the surface")
-        obj.Blending = ["Average", "Blend", "Rail1", "Rail2"]
-        obj.Blending = "Blend"
+        # Blending / Parametrization / Extend used to be declared here. The
+        # native skin never read them (core.two_rail_sweep builds
+        # deterministically between the rails), so they were knobs that did
+        # nothing while still triggering a recompute when touched -- a control
+        # that lies about having an effect. Old documents drop them via
+        # OBSOLETE_PROPS below.
         obj.addProperty("App::PropertyIntegerConstraint", "ProfileSamples", "Sweep",
                         "Cross-section sample count")
         obj.ProfileSamples = (20, 2, 200, 1)
         obj.addProperty("App::PropertyIntegerConstraint", "RailSamples", "Sweep",
                         "Rail sample count")
         obj.RailSamples = (40, 2, 500, 1)
-        obj.addProperty("App::PropertyFloat", "Parametrization", "Sweep",
-                        "Parametrization factor (0 = chord length)")
-        obj.Parametrization = 0.0
-        obj.addProperty("App::PropertyBool", "Extend", "Sweep",
-                        "Extend surface to cover full rail length")
-        obj.Extend = False
+
+    # Properties this class no longer defines; removed from restored documents
+    # (see _drop_obsolete_props and _thickness_surface_feature).
+    OBSOLETE_PROPS = ("Blending", "Parametrization", "Extend")
 
     def execute(self, obj):
         rails = [e for e in (_first_edge(o) for o in obj.Rail1 or []) if e]
         rails += [e for e in (_first_edge(o) for o in obj.Rail2 or []) if e]
         if len(rails) != 2:
-            return
+            return ("a two-rail sweep needs exactly 2 rails (have %d) -- "
+                    "one in Rail 1 and one in Rail 2" % len(rails))
         profiles = [e for e in (_first_edge(o) for o in obj.Profiles or []) if e]
         if not profiles:
-            return
-        try:
-            obj.Shape = core.two_rail_sweep(
-                rails[0], rails[1], profiles,
-                n_rail=int(obj.RailSamples),
-                n_prof=int(obj.ProfileSamples))
-            groups.apply_input_visibility(obj, ["Rail1", "Rail2", "Profiles"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Sweep: %s\n" % exc)
+            return "add at least one profile curve to sweep along the rails"
+        obj.Shape = core.two_rail_sweep(
+            rails[0], rails[1], profiles,
+            n_rail=int(obj.RailSamples),
+            n_prof=int(obj.ProfileSamples))
+        groups.apply_input_visibility(obj, ["Rail1", "Rail2", "Profiles"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class SweepNFP(_BaseFP):
     """Multi-rail sweep: N >= 2 rails, interior rails anchor the surface too.
 
@@ -381,21 +428,21 @@ class SweepNFP(_BaseFP):
     def execute(self, obj):
         rails = [e for e in (_first_edge(o) for o in (obj.Rails or [])) if e]
         if len(rails) < 2:
-            return
+            return ("a multi-rail sweep needs at least 2 rails (have %d)"
+                    % len(rails))
         profiles = [e for e in (_first_edge(o) for o in obj.Profiles or []) if e]
         if not profiles:
-            return
-        try:
-            obj.Shape = core.multi_rail_sweep(
-                rails, profiles,
-                n_rail=int(obj.RailSamples),
-                n_prof=int(obj.ProfileSamples))
-            groups.apply_input_visibility(obj, ["Rails", "Profiles"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Multi-rail sweep: %s\n" % exc)
+            return "add at least one profile curve to sweep along the rails"
+        obj.Shape = core.multi_rail_sweep(
+            rails, profiles,
+            n_rail=int(obj.RailSamples),
+            n_prof=int(obj.ProfileSamples))
+        groups.apply_input_visibility(obj, ["Rails", "Profiles"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class PlateFillFP(_BaseFP):
     """N>=3 fill using OCCT GeomPlate (G0 only)."""
     Kind = "Fill"
@@ -414,14 +461,14 @@ class PlateFillFP(_BaseFP):
     def execute(self, obj):
         edges = [e for e in (_first_edge(o) for o in obj.Boundaries) if e]
         if len(edges) < 3:
-            return
-        try:
-            obj.Shape = core.plate_fill(edges, tol=float(obj.Tolerance))
-            groups.apply_input_visibility(obj, ["Boundaries"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Fill: %s\n" % exc)
+            return ("a Fill needs at least 3 boundary curves forming a "
+                    "closed loop (have %d)" % len(edges))
+        obj.Shape = core.plate_fill(edges, tol=float(obj.Tolerance))
+        groups.apply_input_visibility(obj, ["Boundaries"])
+        return None
 
 
+@_reported_feature
 class ExtractSectionsFP(_BaseFP):
     """Live section curves pulled out of a sweep / loft / any surface:
     constant-U ("Cross-sections", one profile per rail station) or
@@ -463,18 +510,17 @@ class ExtractSectionsFP(_BaseFP):
         src = obj.Source
         shape = getattr(src, "Shape", None) if src else None
         if shape is None or shape.isNull() or not shape.Faces:
-            return
-        try:
-            edges = core.extract_iso_curves(
-                shape, count=int(obj.Count), direction=str(obj.Direction),
-                spacing=str(obj.Spacing), include_ends=bool(obj.IncludeEnds),
-                face_index=int(obj.FaceIndex))
-            obj.Shape = Part.Compound(edges)
-            groups.apply_input_visibility(obj, ["Source"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Sections: %s\n" % exc)
+            return "link a surface (sweep, loft, pipe) to extract sections from"
+        edges = core.extract_iso_curves(
+            shape, count=int(obj.Count), direction=str(obj.Direction),
+            spacing=str(obj.Spacing), include_ends=bool(obj.IncludeEnds),
+            face_index=int(obj.FaceIndex))
+        obj.Shape = Part.Compound(edges)
+        groups.apply_input_visibility(obj, ["Source"])
+        return None
 
 
+@_reported_feature
 class SectionCurveFP(_BaseFP):
     """One live curve = edge `Index` of an ExtractSections object, so it can
     be used directly as a Profile / rail input of Loft, Sweep, SweepN..."""
@@ -492,21 +538,26 @@ class SectionCurveFP(_BaseFP):
         src = obj.Sections
         shape = getattr(src, "Shape", None) if src else None
         if shape is None or shape.isNull():
-            return
+            return ("the Extract Sections object has no curves yet -- set "
+                    "its Source surface")
         edges = shape.Edges
         i = int(obj.Index)
         if 0 <= i < len(edges):
             obj.Shape = edges[i]
-        else:
-            obj.Shape = Part.Shape()       # Count shrank below this index
-            vo = getattr(obj, "ViewObject", None)
-            if vo is not None:
-                try:
-                    vo.Visibility = False  # orphan: re-run 'Sections to curves'
-                except Exception:
-                    pass
+            return None
+        # Index fell off the end (Count was lowered): hide the orphan and say
+        # so by name, instead of leaving an invisible, unexplained empty curve.
+        vo = getattr(obj, "ViewObject", None)
+        if vo is not None:
+            try:
+                vo.Visibility = False
+            except Exception:
+                pass
+        return ("section %d no longer exists (the source has %d) -- run "
+                "'Sections to curves' again to resync" % (i, len(edges)))
 
 
+@_reported_feature
 class OffsetFP(_BaseFP):
     Kind = "Offset"
 
@@ -524,18 +575,17 @@ class OffsetFP(_BaseFP):
     def execute(self, obj):
         src = obj.Source
         if not src:
-            return
+            return "link a surface to offset"
         surf = getattr(src, "Shape", None)
         if not surf:
-            return
-        try:
-            obj.Shape = core.offset_surface(surf, float(obj.Distance),
-                                            tol=float(obj.Tolerance))
-            groups.apply_input_visibility(obj, ["Source"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Offset: %s\n" % exc)
+            return "the linked Source object has no shape to offset"
+        obj.Shape = core.offset_surface(surf, float(obj.Distance),
+                                        tol=float(obj.Tolerance))
+        groups.apply_input_visibility(obj, ["Source"])
+        return None
 
 
+@_reported_feature
 class ThickenFP(_BaseFP):
     Kind = "Thicken"
 
@@ -556,20 +606,19 @@ class ThickenFP(_BaseFP):
     def execute(self, obj):
         src = obj.Source
         if not src:
-            return
+            return "link a surface to thicken"
         surf = getattr(src, "Shape", None)
         if not surf:
-            return
-        try:
-            obj.Shape = core.thicken_surface(
-                surf, float(obj.Thickness),
-                symmetric=bool(obj.Symmetric),
-                tol=float(obj.Tolerance))
-            groups.apply_input_visibility(obj, ["Source"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Thicken: %s\n" % exc)
+            return "the linked Source object has no shape to thicken"
+        obj.Shape = core.thicken_surface(
+            surf, float(obj.Thickness),
+            symmetric=bool(obj.Symmetric),
+            tol=float(obj.Tolerance))
+        groups.apply_input_visibility(obj, ["Source"])
+        return None
 
 
+@_reported_feature
 class ShellFP(_BaseFP):
     """Hollows an existing SOLID to a wall thickness, opened at chosen
     faces -- the classic CAD "Shell" feature (removes material from a
@@ -595,12 +644,15 @@ class ShellFP(_BaseFP):
     def execute(self, obj):
         src = obj.Source
         if not src:
-            return
+            return "link the solid to hollow out"
         solid = getattr(src, "Shape", None)
         ref = obj.FacesToRemove
         sub_obj, sub_names = ref if ref else (None, [])
-        if solid is None or sub_obj is None or not sub_names:
-            return
+        if solid is None:
+            return "the linked Source object has no shape to shell"
+        if sub_obj is None or not sub_names:
+            return ("pick the face(s) to open in 'Faces to remove' -- a shell "
+                    "needs at least one opening")
         faces = []
         for name in sub_names:
             try:
@@ -608,16 +660,16 @@ class ShellFP(_BaseFP):
             except Exception:
                 pass
         if not faces:
-            return
-        try:
-            obj.Shape = core.shell_solid(solid, faces, float(obj.Thickness),
-                                         tol=float(obj.Tolerance))
-            groups.apply_input_visibility(obj, ["Source"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Shell: %s\n" % exc)
+            return ("none of the selected faces could be resolved on Source "
+                    "-- re-pick them (the solid may have been edited)")
+        obj.Shape = core.shell_solid(solid, faces, float(obj.Thickness),
+                                     tol=float(obj.Tolerance))
+        groups.apply_input_visibility(obj, ["Source"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class ExtendSurfFP(_BaseFP):
     """Extends a surface in U and V parametric directions."""
     Kind = "ExtendSurf"
@@ -645,25 +697,24 @@ class ExtendSurfFP(_BaseFP):
     def execute(self, obj):
         src = obj.BaseSurface
         if not src:
-            return
+            return "link the surface to extend"
         surf = getattr(src, "Shape", None)
         if not surf:
-            return
-        try:
-            obj.Shape = core.extend_surface(
-                surf, 
-                float(obj.UFirst), 
-                float(obj.ULast), 
-                float(obj.VFirst), 
-                float(obj.VLast),
-                tol=float(obj.Tolerance)
-            )
-            groups.apply_input_visibility(obj, ["BaseSurface"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform ExtendSurf: %s\n" % exc)
+            return "the linked Base Surface object has no shape"
+        obj.Shape = core.extend_surface(
+            surf,
+            float(obj.UFirst),
+            float(obj.ULast),
+            float(obj.VFirst),
+            float(obj.VLast),
+            tol=float(obj.Tolerance)
+        )
+        groups.apply_input_visibility(obj, ["BaseSurface"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class BlendSurfFP(_BaseFP):
     """Native G1/G2 blend SURFACE strip between two faces -- the surface
     analog of BlendCurveFP above, and the fix for RFS_BlendSurf's
@@ -690,22 +741,21 @@ class BlendSurfFP(_BaseFP):
 
     def execute(self, obj):
         if not obj.FaceA or not obj.FaceB:
-            return
+            return "link both surfaces to blend between (Face A and Face B)"
         sa = getattr(obj.FaceA, "Shape", None)
         sb = getattr(obj.FaceB, "Shape", None)
         if sa is None or sb is None or not sa.Faces or not sb.Faces:
-            return
-        try:
-            obj.Shape = core.blend_surface(
-                sa.Faces[0], sb.Faces[0],
-                continuity=str(obj.Continuity),
-                n=int(obj.Samples), scale=float(obj.Scale))
-            groups.apply_input_visibility(obj, ["FaceA", "FaceB"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform BlendSurf: %s\n" % exc)
+            return "Face A or Face B has no geometry to blend from"
+        obj.Shape = core.blend_surface(
+            sa.Faces[0], sb.Faces[0],
+            continuity=str(obj.Continuity),
+            n=int(obj.Samples), scale=float(obj.Scale))
+        groups.apply_input_visibility(obj, ["FaceA", "FaceB"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class BlendSurfClosedFP(_BaseFP):
     """Native G1/G2/G3 CLOSED-LOOP blend strip around a ring of >= 3
     faces -- the "fill a hole with one continuous fillet ring" tool
@@ -733,18 +783,18 @@ class BlendSurfClosedFP(_BaseFP):
     def execute(self, obj):
         faces = [f for f in (_first_face(o) for o in obj.Faces) if f]
         if len(faces) < 3:
-            return
-        try:
-            obj.Shape = core.blend_surface_closed(
-                faces,
-                continuity=str(obj.Continuity),
-                n=int(obj.Samples), scale=float(obj.Scale))
-            groups.apply_input_visibility(obj, ["Faces"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform BlendSurfClosed: %s\n" % exc)
+            return ("a closed blend needs at least 3 faces around the hole, "
+                    "in ring order (have %d)" % len(faces))
+        obj.Shape = core.blend_surface_closed(
+            faces,
+            continuity=str(obj.Continuity),
+            n=int(obj.Samples), scale=float(obj.Scale))
+        groups.apply_input_visibility(obj, ["Faces"])
+        return None
 
 
 @_thickness_surface_feature
+@_reported_feature
 class N_sidedPatchFP(_BaseFP):
     """N-sided patch with improved continuity (G1/G2) using star-point method."""
     Kind = "N_sidedPatch"
@@ -763,18 +813,18 @@ class N_sidedPatchFP(_BaseFP):
     def execute(self, obj):
         edges = [e for e in (_first_edge(o) for o in obj.Boundaries) if e]
         if len(edges) < 3:
-            return
-        try:
-            obj.Shape = core.n_sided_patch(edges, int(obj.Samples))
-            groups.apply_input_visibility(obj, ["Boundaries"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform N_sidedPatch: %s\n" % exc)
+            return ("an N-sided patch needs at least 3 boundary curves "
+                    "(have %d)" % len(edges))
+        obj.Shape = core.n_sided_patch(edges, int(obj.Samples))
+        groups.apply_input_visibility(obj, ["Boundaries"])
+        return None
 
 
 # --------------------------------------------------------------------------- #
 # Curve classes
 # --------------------------------------------------------------------------- #
 
+@_reported_feature
 class InterpCurveFP(_BaseFP):
     """Interpolating B-spline curve through points."""
     Kind = "InterpCurve"
@@ -794,13 +844,11 @@ class InterpCurveFP(_BaseFP):
     def execute(self, obj):
         points = list(obj.Points)
         if len(points) < 2:
-            return
-        try:
-            pm = getattr(obj, "Parameterization", "Centripetal")
-            obj.Shape = core.interpolate_curve(points, parameterization=pm)
-            groups.apply_input_visibility(obj, ["Points"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform InterpCurve: %s\n" % exc)
+            return "a curve needs at least 2 points (have %d)" % len(points)
+        pm = getattr(obj, "Parameterization", "Centripetal")
+        obj.Shape = core.interpolate_curve(points, parameterization=pm)
+        groups.apply_input_visibility(obj, ["Points"])
+        return None
 
     def compute(self, obj, points):
         try:
@@ -810,6 +858,7 @@ class InterpCurveFP(_BaseFP):
             return None
 
 
+@_reported_feature
 class ControlCurveFP(_BaseFP):
     """B-spline curve whose control polygon is the given points
     (pen/Bezier-style), with optional per-point weights (rational NURBS)
@@ -861,7 +910,7 @@ class ControlCurveFP(_BaseFP):
         points = list(obj.Points)
         n = len(points)
         if n < 2:
-            return
+            return "a curve needs at least 2 points (have %d)" % n
         deg = max(1, min(int(obj.Degree), n - 1))
         weights = list(obj.Weights) if obj.Weights and len(obj.Weights) == n else None
 
@@ -871,17 +920,18 @@ class ControlCurveFP(_BaseFP):
                 obj.Shape = core.control_poly_curve(
                     points, degree=deg, knots=knots, mults=mults, weights=weights)
                 groups.apply_input_visibility(obj, ["Points", "Weights"])
-                return
+                return None
             except Exception as exc:
+                # Deliberate fallback: the stored (stale/hand-edited) knot
+                # vector is unusable, so rebuild from defaults and say so.
+                _built_with_warning(
+                    obj, "the stored knot vector was rejected (%s), so the "
+                         "knots were regenerated" % exc)
                 FreeCAD.Console.PrintWarning(
                     "Railform ControlCurve: stored knots rejected (%s), "
                     "regenerating defaults.\n" % exc)
 
-        try:
-            obj.Shape = core.control_poly_curve(points, degree=deg, weights=weights)
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform ControlCurve: %s\n" % exc)
-            return
+        obj.Shape = core.control_poly_curve(points, degree=deg, weights=weights)
         # Seed Knots/Mults from what was actually built, so the knot-drag
         # editor has real values the first time it's opened.
         uk, um = core.knots_from_shape(obj.Shape)
@@ -889,6 +939,7 @@ class ControlCurveFP(_BaseFP):
             obj.Knots = uk
             obj.Mults = um
         groups.apply_input_visibility(obj, ["Points", "Weights"])
+        return None
 
     def compute(self, obj, points):
         points = list(points)
@@ -902,6 +953,7 @@ class ControlCurveFP(_BaseFP):
             return None
 
 
+@_reported_feature
 class ApproxCurveFP(_BaseFP):
     """Approximating B-spline curve."""
     Kind = "ApproxCurve"
@@ -920,13 +972,11 @@ class ApproxCurveFP(_BaseFP):
     def execute(self, obj):
         points = list(obj.Points)
         if len(points) < 2:
-            return
-        try:
-            obj.Shape = core.approximate_curve(
-                points, degree=3, tol=float(obj.Tolerance))
-            groups.apply_input_visibility(obj, ["Points"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform ApproxCurve: %s\n" % exc)
+            return "a curve needs at least 2 points (have %d)" % len(points)
+        obj.Shape = core.approximate_curve(
+            points, degree=3, tol=float(obj.Tolerance))
+        groups.apply_input_visibility(obj, ["Points"])
+        return None
 
     def compute(self, obj, points):
         try:
@@ -937,6 +987,7 @@ class ApproxCurveFP(_BaseFP):
             return None
 
 
+@_reported_feature
 class PolylineFP(_BaseFP):
     """Polyline through points.
 
@@ -995,30 +1046,28 @@ class PolylineFP(_BaseFP):
     def execute(self, obj):
         points = obj.Points
         if len(points) < 2:
-            return
-        try:
-            pts = list(points)
-            shape = self._build_fillet_shape(obj, pts)
-            if shape is not None:
-                # Fillet record active: rebuild the rounded wire from the
-                # SHARP points -- the record is the constraint, Points is
-                # the sketch geometry, and neither overwrites the other.
-                obj.Shape = shape
-            else:
-                # A polyline as a SINGLE curve edge: a degree-1 (linear) B-spline
-                # through the points. Same straight-segment geometry as a polygon
-                # wire, but one edge -- uniform with the other Railform curves and
-                # cleaner for downstream loft/sweep. (Part has no `Polyline`; that
-                # raised "module 'Part' has no attribute 'Polyline'".)
-                n = len(pts)
-                bs = Part.BSplineCurve()
-                knots = [float(i) for i in range(n)]     # one knot per point
-                mults = [2] + [1] * (n - 2) + [2]        # clamped ends (degree+1)
-                bs.buildFromPolesMultsKnots(pts, mults, knots, False, 1)
-                obj.Shape = bs.toShape()
-            groups.apply_input_visibility(obj, ["Points"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Polyline: %s\n" % exc)
+            return "a polyline needs at least 2 points (have %d)" % len(points)
+        pts = list(points)
+        shape = self._build_fillet_shape(obj, pts)
+        if shape is not None:
+            # Fillet record active: rebuild the rounded wire from the SHARP
+            # points -- the record is the constraint, Points is the sketch
+            # geometry, and neither overwrites the other.
+            obj.Shape = shape
+        else:
+            # A polyline as a SINGLE curve edge: a degree-1 (linear) B-spline
+            # through the points. Same straight-segment geometry as a polygon
+            # wire, but one edge -- uniform with the other Railform curves and
+            # cleaner for downstream loft/sweep. (Part has no `Polyline`; that
+            # raised "module 'Part' has no attribute 'Polyline'".)
+            n = len(pts)
+            bs = Part.BSplineCurve()
+            knots = [float(i) for i in range(n)]     # one knot per point
+            mults = [2] + [1] * (n - 2) + [2]        # clamped ends (degree+1)
+            bs.buildFromPolesMultsKnots(pts, mults, knots, False, 1)
+            obj.Shape = bs.toShape()
+        groups.apply_input_visibility(obj, ["Points"])
+        return None
 
     def compute(self, obj, points):
         pts = list(points)
@@ -1045,6 +1094,7 @@ class PolylineFP(_BaseFP):
             return None
 
 
+@_reported_feature
 class PolylineFilletFP(_BaseFP):
     """Round the corners of a source polyline/curve with tangent arcs.
 
@@ -1095,7 +1145,8 @@ class PolylineFilletFP(_BaseFP):
     def execute(self, obj):
         pts = self._source_points(obj)
         if len(pts) < 2:
-            return
+            return ("link a Source curve with at least 2 points (found %d)"
+                    % len(pts))
         # Per-corner Radii (driven live by editmode.CornerFilletEditor's
         # draggable handles) takes precedence when it's actually usable
         # for the current point count; otherwise fall back to the single
@@ -1107,28 +1158,24 @@ class PolylineFilletFP(_BaseFP):
                 # every corner explicitly zeroed -- nothing to round, but
                 # still produce the plain (sharp) polyline rather than
                 # raising on an empty radius map.
-                try:
-                    obj.Shape = core.polyline_corner_fillet(
-                        pts, {}, closed=bool(obj.Closed))
-                except Exception as exc:
-                    FreeCAD.Console.PrintError(
-                        "Railform PolylineFillet: %s\n" % exc)
-                return
+                obj.Shape = core.polyline_corner_fillet(
+                    pts, {}, closed=bool(obj.Closed))
+                _built_with_warning(obj, "every corner has radius 0, so this "
+                                         "is the sharp source polyline")
+                return None
         else:
             radius_arg = float(obj.Radius)
-        try:
-            obj.Shape = core.polyline_corner_fillet(
-                pts, radius_arg, closed=bool(obj.Closed))
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform PolylineFillet: %s\n" % exc)
-            return
+        obj.Shape = core.polyline_corner_fillet(
+            pts, radius_arg, closed=bool(obj.Closed))
         # single-link source: apply_input_visibility only handles link LISTS,
         # so drive the source's visibility from ShowInputs directly.
         src = getattr(obj, "Source", None)
         if src is not None and getattr(src, "ViewObject", None) is not None:
             src.ViewObject.Visibility = bool(obj.ShowInputs)
+        return None
 
 
+@_reported_feature
 class JoinCurveFP(_BaseFP):
     """Join several curves end-to-end into one Wire (corners preserved, no
     refit -- WYSIWYG). Parametric: links to the source curves and rebuilds when
@@ -1147,15 +1194,13 @@ class JoinCurveFP(_BaseFP):
         srcs = obj.Sources or []
         shapes = [s.Shape for s in srcs if getattr(s, "Shape", None)]
         if not shapes:
-            return
-        try:
-            obj.Shape = core.join_curves(shapes)
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform JoinCurve: %s\n" % exc)
-            return
+            return "select the curves to join (their endpoints must meet)"
+        obj.Shape = core.join_curves(shapes)
         groups.apply_input_visibility(obj, ["Sources"])
+        return None
 
 
+@_reported_feature
 class BezierCurveFP(_BaseFP):
     """Bezier curve with editable handles."""
     Kind = "BezierCurve"
@@ -1187,7 +1232,7 @@ class BezierCurveFP(_BaseFP):
         handle_types = obj.HandleTypes
 
         if len(points) < 2:
-            return
+            return "a Bezier curve needs at least 2 points (have %d)" % len(points)
 
         # Initialize handle arrays if needed
         if len(left_handles) != len(points):
@@ -1200,16 +1245,14 @@ class BezierCurveFP(_BaseFP):
             handle_types = ["Auto"] * len(points)
             obj.HandleTypes = handle_types
 
-        try:
-            # Real two-handle Bezier geometry (core.bezier_curve_shape),
-            # not a plain interpolation through the anchor points -- the
-            # previous version built curve.interpolate(points) here, which
-            # meant LeftHandles/RightHandles were maintained and displayed
-            # but had NO effect whatsoever on the actual curve shape.
-            obj.Shape = core.bezier_curve_shape(points, left_handles, right_handles)
-            groups.apply_input_visibility(obj, ["Points", "LeftHandles", "RightHandles"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform BezierCurve: %s\n" % exc)
+        # Real two-handle Bezier geometry (core.bezier_curve_shape), not a
+        # plain interpolation through the anchor points -- the previous
+        # version built curve.interpolate(points) here, which meant
+        # LeftHandles/RightHandles were maintained and displayed but had NO
+        # effect whatsoever on the actual curve shape.
+        obj.Shape = core.bezier_curve_shape(points, left_handles, right_handles)
+        groups.apply_input_visibility(obj, ["Points", "LeftHandles", "RightHandles"])
+        return None
 
     def compute(self, obj, points):
         points = list(points)
@@ -1225,6 +1268,7 @@ class BezierCurveFP(_BaseFP):
 
 
 @_thickness_surface_feature
+@_reported_feature
 class MatchSurfaceFP(_BaseFP):
     Kind = "Match"
 
@@ -1249,30 +1293,32 @@ class MatchSurfaceFP(_BaseFP):
         ref_objs = obj.Reference or []
         tgt_obj = obj.Target
         if not tgt_obj:
-            return
+            return "link the surface to rebuild (Target)"
         ref_surfaces = [o.Shape for o in ref_objs if getattr(o, "Shape", None)]
         tgt_surf = getattr(tgt_obj, "Shape", None)
-        if not tgt_surf or not ref_surfaces:
-            return
+        if not tgt_surf:
+            return "the Target surface has no geometry to rebuild"
+        if not ref_surfaces:
+            return ("link at least one Reference surface -- Match rebuilds "
+                    "Target against it")
+        rebuilt, report, _chosen = core.match_surface_to_references(
+            tgt_surf, ref_surfaces,
+            continuity="G2", n=24, scale=1.0)
+        obj.Shape = rebuilt
+        # Guarded for documents created before these properties
+        # existed (no structural change during recompute otherwise).
         try:
-            rebuilt, report, _chosen = core.match_surface_to_references(
-                tgt_surf, ref_surfaces,
-                continuity="G2", n=24, scale=1.0)
-            obj.Shape = rebuilt
-            # Guarded for documents created before these properties
-            # existed (no structural change during recompute otherwise).
-            try:
-                if hasattr(obj, "MatchMethod"):
-                    obj.MatchMethod = report.get("method", "sampled")
-                if hasattr(obj, "MatchGrade"):
-                    obj.MatchGrade = core.classify_continuity(report)
-            except Exception:
-                pass
-            groups.apply_input_visibility(obj, ["Reference", "Target"])
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Match: %s\n" % exc)
+            if hasattr(obj, "MatchMethod"):
+                obj.MatchMethod = report.get("method", "sampled")
+            if hasattr(obj, "MatchGrade"):
+                obj.MatchGrade = core.classify_continuity(report)
+        except Exception:
+            pass
+        groups.apply_input_visibility(obj, ["Reference", "Target"])
+        return None
 
 
+@_reported_feature
 class MirrorFP(_BaseFP):
     """One-way parametric mirror: Source -> a derived mirrored copy,
     optionally welded into one continuous shell/solid. Two objects
@@ -1313,18 +1359,14 @@ class MirrorFP(_BaseFP):
     def execute(self, obj):
         src = obj.Source
         if src is None:
-            return
+            return "link the object to mirror (Source)"
         shape = getattr(src, "Shape", None)
         if shape is None or shape.isNull():
-            return
-        try:
-            base, normal = plane_base_normal(obj.Plane, obj.Base, obj.Normal)
-            result, welded = mirror_shape(
-                shape, base, normal,
-                weld=bool(obj.WeldSeam), stitch_fn=core.stitch_shell)
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform Mirror: %s\n" % exc)
-            return
+            return "the Source object has no geometry yet"
+        base, normal = plane_base_normal(obj.Plane, obj.Base, obj.Normal)
+        result, welded = mirror_shape(
+            shape, base, normal,
+            weld=bool(obj.WeldSeam), stitch_fn=core.stitch_shell)
         obj.Shape = result
         # Plain runtime attribute, not an addProperty -- MirrorPanel.recompute()
         # reads this right after each self.obj.recompute() to report whether a
@@ -1332,6 +1374,9 @@ class MirrorFP(_BaseFP):
         # save/reload, only the current session.
         obj._LastWeldOK = welded
         if bool(obj.WeldSeam) and not welded:
+            _built_with_warning(
+                obj, "the weld failed (Source's boundary may not touch the "
+                     "mirror plane) -- this is an unwelded compound")
             FreeCAD.Console.PrintWarning(
                 "Railform Mirror: weld requested but stitching failed "
                 "(Source's boundary may not touch the mirror plane) -- "
@@ -1343,6 +1388,7 @@ class MirrorFP(_BaseFP):
             src.ViewObject.Visibility = bool(obj.ShowInputs)
 
 
+@_reported_feature
 class MirrorGroupFP(_BaseFP):
     """Mirror every object in Sources across one plane in a single step --
     the per-folder counterpart to MirrorFP. Select everything under a
@@ -1378,30 +1424,31 @@ class MirrorGroupFP(_BaseFP):
     def execute(self, obj):
         sources = [s for s in (obj.Sources or []) if getattr(s, "Shape", None)]
         if not sources:
-            return
-        try:
-            base, normal = plane_base_normal(obj.Plane, obj.Base, obj.Normal)
-            results, welds = [], []
-            for src in sources:
-                result, welded = mirror_shape(
-                    src.Shape, base, normal,
-                    weld=bool(obj.WeldSeam), stitch_fn=core.stitch_shell)
-                results.append(result)
-                welds.append(welded)
-            obj.Shape = Part.Compound(results)
-        except Exception as exc:
-            FreeCAD.Console.PrintError("Railform MirrorGroup: %s\n" % exc)
-            return
+            return "add at least one object with geometry to mirror"
+        base, normal = plane_base_normal(obj.Plane, obj.Base, obj.Normal)
+        results, welds = [], []
+        for src in sources:
+            result, welded = mirror_shape(
+                src.Shape, base, normal,
+                weld=bool(obj.WeldSeam), stitch_fn=core.stitch_shell)
+            results.append(result)
+            welds.append(welded)
+        obj.Shape = Part.Compound(results)
         # Plain runtime attribute (not addProperty), index-aligned with
         # Sources as of this execute() call -- session-only, same
         # convention as MirrorFP's own _LastWeldOK.
         obj._LastWeldOK = welds
         if bool(obj.WeldSeam) and not all(welds):
+            _built_with_warning(
+                obj, "%d of %d source(s) welded; the rest are unwelded "
+                     "(boundary may not touch the mirror plane)"
+                     % (sum(welds), len(welds)))
             FreeCAD.Console.PrintWarning(
                 "Railform MirrorGroup: %d/%d source(s) welded -- the rest "
                 "fell back to an unwelded compound (boundary may not touch "
                 "the mirror plane).\n" % (sum(welds), len(welds)))
         groups.apply_input_visibility(obj, ["Sources"])
+        return None
 
 
 # --------------------------------------------------------------------------- #

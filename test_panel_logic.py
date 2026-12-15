@@ -596,46 +596,25 @@ def test_point_involved_constraints():
     out("  involved constrs  OK")
 
 
+def _all_tests():
+    """Every test_* function in this module, in DEFINITION order.
+
+    This runner used to be a hand-maintained tuple of names and it rotted:
+    tests were added to the file but never added to the tuple, so they silently
+    never ran (six of them by the time this was replaced) and nothing anywhere
+    reported that. A test that is defined but never executed is worse than no
+    test at all -- it is a false insurance policy. Discovery means a new
+    test_* function runs the moment it is written.
+    """
+    found = [(fn.__code__.co_firstlineno, name, fn)
+             for name, fn in list(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    return [fn for _line, _name, fn in sorted(found)]
+
+
 if __name__ == "__main__" or True:  # freecadcmd may not set __main__
     _failures = 0
-    for t in (test_readiness_ok, test_readiness_no_inputs_yet,
-              test_readiness_below_minimum, test_readiness_above_maximum,
-              test_loft_readiness, test_offset_thicken_readiness,
-              test_shell_readiness, test_blend_readiness,
-              test_infer_pull_direction_averages_normals,
-              test_infer_pull_direction_cancelling_normals_is_none,
-              test_infer_pull_direction_no_faces_is_none,
-              test_construction_plane_offsets_along_normal,
-              test_ray_plane_intersect_hit_and_parallel,
-              test_sketch3d_readiness,
-              test_solver_status_text,
-              test_points_are_planar,
-              test_plane_normal_for_and_basis,
-              test_points_form_closed_loop,
-              test_auto_plane_normal,
-              test_apply_axis_lock,
-              test_cycle_plane,
-              test_constraint_anchor_and_glyph,
-              test_constraint_tooltip,
-              test_evaluate_expression,
-              test_resolve_constraint_expressions,
-              test_mirror_plane_params_and_reflect,
-              test_project_point_to_plane,
-              test_project_point_along,
-              test_proj_ref_roundtrip,
-              test_proj_ref_relation_kinds,
-              test_constraint_badges,
-              test_equation_manager_basic,
-              test_equation_manager_configs,
-              test_equation_manager_suppression,
-              test_equation_manager_export_import,
-              test_equation_manager_persistence,
-              test_point_dof_analysis_under_defined,
-              test_point_dof_analysis_well_defined,
-              test_point_dof_analysis_fixed,
-              test_point_dof_badge,
-              test_point_dof_summary,
-              test_point_involved_constraints):
+    for t in _all_tests():
         try:
             t()
         except Exception as e:

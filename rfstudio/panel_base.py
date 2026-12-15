@@ -163,6 +163,87 @@ class _RecomputeGuard(object):
         finally:
             self._recompute_depth -= 1
 
+    # ---- canonical live-preview recompute ------------------------------- #
+    def recompute(self, *args, **kwargs):
+        """Recompute the panel's object and refresh its status readout.
+
+        ONE implementation for every panel. Before this, ~20 panels each
+        carried their own copy and they had drifted: some caught a geometry
+        failure and showed "Failed: ...", others (LoftPanel, SurfacePanel)
+        let the exception escape into a Qt slot, so a bad edit left the
+        panel showing geometry that no longer matched its widgets with no
+        explanation -- and `_set` (widget change -> property -> recompute)
+        was copy-pasted alongside it.
+
+        Subclass contract:
+          * `live` / `_live` (a QCheckBox) -- when present and unchecked, the
+            property write still lands but no recompute happens (dialog
+            "Live preview" off; Commit recomputes once).
+          * `_status` (a QLabel) -- where a failure is reported. Panels
+            without one (CurvePanel, the one-shot dialogs) get a status-bar
+            flash plus a Report-view error instead.
+          * `_update_status()` -- override to refresh the panel's readiness
+            line after each recompute; the default does nothing.
+          * `gui=` kwarg -- pass gui=False to skip the redraw (e.g. while a
+            spinbox is emitting on every keystroke).
+        """
+        gui = kwargs.get("gui", True)
+        if self._live_preview_on():
+            try:
+                self._recompute_obj()
+            except Exception as exc:
+                self._show_recompute_error(exc)
+                self._defer_gui_update()
+                return
+            if gui:
+                self._defer_gui_update()
+        # The status/readiness line refreshes either way: with Live preview
+        # off, the shape lags but the panel must still say why it would fail.
+        self._update_status()
+
+    def _live_preview_on(self):
+        """True when the panel should rebuild geometry now. Panels differ on
+        the checkbox name (`live` vs `_live`); absent means always on."""
+        live = getattr(self, "live", None)
+        if live is None:
+            live = getattr(self, "_live", None)
+        if live is None:
+            return True
+        try:
+            return bool(live.isChecked())
+        except Exception:
+            return True
+
+    def _show_recompute_error(self, exc):
+        """Report a failed recompute where the user is looking."""
+        text = "Failed: %s" % exc
+        status = getattr(self, "_status", None)
+        if status is not None:
+            try:
+                status.setText(text)
+                status.setStyleSheet(
+                    "color:#c0392b;font-size:11px;padding:4px 0;")
+                return
+            except Exception:
+                pass
+        try:
+            from rfstudio import statusbar
+            statusbar.flash(text, error=True)
+        except Exception:
+            pass
+        FreeCAD.Console.PrintError("Railform: %s\n" % text)
+
+    def _update_status(self):
+        """Hook: refresh this panel's readiness/status line. No-op by
+        default; panels with a status label override it."""
+
+    def _set(self, name, value):
+        """Widget -> property -> recompute, the one write path for every
+        panel. Override (calling super()) only to react to a specific
+        property before recomputing (see MirrorPanel's plane pick mode)."""
+        setattr(self.obj, name, value)
+        self.recompute()
+
     def _defer_gui_update(self):
         """Schedule ONE coalesced FreeCADGui.updateGui() on a zero-shot Qt
         timer -- never pump the event loop synchronously from a signal

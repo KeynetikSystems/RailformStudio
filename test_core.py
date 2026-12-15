@@ -4223,192 +4223,218 @@ def test_curve_role_tagging():
     out("  curve_role_tagging OK")
 
 
+def test_every_referenced_command_is_registered():
+    """Every command id the UI names must have a registered command.
+
+    RFS_SurfaceReview and RFS_WorkflowGuide sat in the Inspect menu and the
+    tool shelf (including the shelf's "New here? Open the Workflow guide"
+    link), had their panels implemented and exported -- and were never added to
+    _PANEL_COMMANDS, so FreeCAD never got an addCommand and both buttons did
+    nothing. The pre-existing test that covers the curated command set existed
+    but was never in the runner's hand-maintained list, so it never ran.
+
+    This checks the WHOLE cross-reference instead of six hand-picked ids: menu
+    and toolbar ids, the selection-gated set, the destructive-confirm set, and
+    every id the tool shelf runs.
+    """
+    from rfstudio import commands
+    from rfstudio.commands import metadata
+
+    registered = set(commands._PANEL_COMMANDS) | set(commands._DELEGATE_META)
+
+    referenced = set()
+    for _label, ids in list(commands.TOOLBARS) + list(commands.TOOLBAR_PRIMARY):
+        referenced.update(ids)
+    for name in ("_PANEL_NEEDS_SELECTION", "_DESTRUCTIVE", "SELECTION_HINTS"):
+        referenced.update(getattr(metadata, name, ()) or ())
+
+    missing = sorted(referenced - registered)
+    assert not missing, (
+        "UI references command id(s) that are never registered: %s"
+        % ", ".join(missing))
+
+    # Every curated panel/delegate command must also be reachable from a menu
+    # or toolbar -- otherwise it is registered but invisible to the user.
+    shown = set(referenced)
+    orphaned = sorted(registered - shown - {"RFS_ResetHealth"})
+    assert not orphaned, (
+        "registered command id(s) that no menu or toolbar shows: %s"
+        % ", ".join(orphaned))
+    out("  every_referenced_command_is_registered OK  (%d ids)"
+        % len(registered))
+
+
+def test_feature_status_reports_every_outcome():
+    """rfstudio.feature_status: a feature's last recompute is reported in a
+    read-only Status property, and a feature that could not build ends up
+    with an EMPTY Shape.
+
+    This is the generalisation of ThicknessStatus the whole feature layer now
+    goes through (parametric.@_reported_feature). It exists because a failed
+    execute() used to leave the PREVIOUS shape in place with only a Report-view
+    print -- a failed edit looked exactly like a successful one. Gui-free, so it
+    is verifiable here."""
+    from rfstudio import feature_status as fs
+
+    class _Ok(object):
+        Kind = "Ok"
+
+        def execute(self, obj):
+            obj.Shape = Part.makeLine((0, 0, 0), (1, 0, 0))
+            return None
+
+    class _Boom(object):
+        Kind = "Boom"
+
+        def execute(self, obj):
+            raise ValueError("degenerate profile")
+
+    class _Needs(object):
+        Kind = "Needs"
+
+        def execute(self, obj):
+            return "a Loft needs at least 2 profiles (have 1)"
+
+    class _Warned(object):
+        Kind = "Warned"
+
+        def execute(self, obj):
+            obj.Shape = Part.makeLine((0, 0, 0), (1, 0, 0))
+            fs.built_with_warning(obj, "guide rails ignored")
+            return None
+
+    doc = FreeCAD.newDocument("FeatureStatusTest")
+    try:
+        objs = {}
+        for cls, name in ((_Ok, "OkFeature"), (_Boom, "BoomFeature"),
+                          (_Needs, "NeedsFeature"), (_Warned, "WarnedFeature")):
+            proxy = fs.reported_feature(cls)()
+            obj = doc.addObject("Part::FeaturePython", name)
+            proxy.execute(obj)
+            objs[name] = obj
+
+        ok = objs["OkFeature"]
+        assert ok.Status == fs.STATUS_OK, "ok status: %r" % ok.Status
+        assert not ok.Shape.isNull() and len(ok.Shape.Edges) == 1, \
+            "a successful build must keep its shape"
+
+        boom = objs["BoomFeature"]
+        assert boom.Status.startswith(fs.FAIL_PREFIX), \
+            "failure must be reported, got %r" % boom.Status
+        assert "degenerate profile" in boom.Status, \
+            "failure message must carry the reason: %r" % boom.Status
+        assert boom.Shape.isNull(), \
+            "a failed build must NOT leave the previous shape in place"
+
+        needs = objs["NeedsFeature"]
+        assert needs.Status == "a Loft needs at least 2 profiles (have 1)", \
+            "incomplete inputs must say what is missing: %r" % needs.Status
+        assert needs.Shape.isNull(), \
+            "incomplete inputs must not leave stale geometry"
+
+        warned = objs["WarnedFeature"]
+        assert warned.Status.startswith(fs.WARN_PREFIX), \
+            "a degraded build must keep its warning: %r" % warned.Status
+        assert "guide rails ignored" in warned.Status
+        assert not warned.Shape.isNull(), \
+            "a warned-but-built feature keeps its shape"
+
+        # Status is a read-only informational field, not a user input.
+        # FreeCAD reports the mode either as [1] or as ['ReadOnly'] depending
+        # on the build, so accept both spellings.
+        modes = list(obj.getEditorMode(fs.STATUS_PROP))
+        assert modes in ([1], ["ReadOnly"]), \
+            "Status must be read-only in the editor: %r" % modes
+    finally:
+        FreeCAD.closeDocument(doc.Name)
+    out("  feature_status_reports_every_outcome OK")
+
+
+def test_parametric_features_report_status_integration():
+    """Real parametric objects, real recompute: an unfinished Sweep says what
+    it is missing (and has no Shape), a complete one builds and says OK, and a
+    geometry failure is reported as FAILED instead of leaving stale geometry.
+
+    This is the end-to-end check of the @_reported_feature contract through
+    the actual FeaturePython classes -- the unit test above only covers the
+    decorator in isolation."""
+    from rfstudio import parametric
+    doc = FreeCAD.newDocument("FeatureStatusIntegration")
+    try:
+        sweep = parametric.make_surface("Sweep", doc=doc)
+        doc.recompute()
+        assert "rails" in sweep.Status, \
+            "an empty Sweep must say what is missing: %r" % sweep.Status
+        assert sweep.Shape.isNull(), "an empty Sweep must not have a shape"
+
+        # Two straight rails + one profile: a legitimate sweep.
+        r1 = parametric.make_curve("InterpCurve", doc=doc)
+        r1.Points = [FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 50)]
+        r2 = parametric.make_curve("InterpCurve", doc=doc)
+        r2.Points = [FreeCAD.Vector(20, 0, 0), FreeCAD.Vector(20, 0, 50)]
+        prof = parametric.make_curve("InterpCurve", doc=doc)
+        prof.Points = [FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(10, 5, 0),
+                       FreeCAD.Vector(20, 0, 0)]
+        doc.recompute()
+        sweep.Rail1 = [r1]
+        sweep.Rail2 = [r2]
+        sweep.Profiles = [prof]
+        doc.recompute()
+        assert sweep.Status == "OK", "built sweep status: %r" % sweep.Status
+        assert not sweep.Shape.isNull() and sweep.Shape.Faces, \
+            "a valid sweep must produce a face"
+
+        # Now break it: the same rails but a profile that cannot be skinned
+        # (a single point cannot become a curve -- drop the points).
+        prof.Points = []
+        doc.recompute()
+        assert sweep.Status != "OK", \
+            "a failed rebuild must not keep reporting OK: %r" % sweep.Status
+        assert sweep.Shape.isNull(), \
+            "a failed rebuild must drop the stale surface (got %s face(s))" % \
+            len(sweep.Shape.Faces)
+    finally:
+        FreeCAD.closeDocument(doc.Name)
+    out("  parametric_features_report_status_integration OK")
+
+
+def test_input_visibility_is_gui_safe_headless():
+    """groups.set_inputs_visibility is called from inside execute(); headless
+    (no ViewObjects, GuiUp False) it must be a silent no-op rather than a
+    deferred-Qt crash or a Visibility write on a missing ViewObject."""
+    from rfstudio import groups
+    doc = FreeCAD.newDocument("VisTest")
+    try:
+        a = doc.addObject("Part::Feature", "A")
+        a.Shape = Part.makeLine((0, 0, 0), (1, 0, 0))
+        groups.set_inputs_visibility([a, None], False)     # must not raise
+        groups.apply_input_visibility(a, ["Missing"])      # must not raise
+        assert not groups._pending_visibility, \
+            "headless path must not queue view work: %r" % groups._pending_visibility
+    finally:
+        FreeCAD.closeDocument(doc.Name)
+    out("  input_visibility_is_gui_safe_headless OK")
+
+
+def _all_tests():
+    """Every test_* function in this module, in DEFINITION order.
+
+    This runner used to be a hand-maintained tuple of names and it rotted:
+    tests were added to the file but never added to the tuple, so they silently
+    never ran (six of them by the time this was replaced) and nothing anywhere
+    reported that. A test that is defined but never executed is worse than no
+    test at all -- it is a false insurance policy. Discovery means a new
+    test_* function runs the moment it is written.
+    """
+    found = [(fn.__code__.co_firstlineno, name, fn)
+             for name, fn in list(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    return [fn for _line, _name, fn in sorted(found)]
+
+
 if __name__ == "__main__" or True:  # freecadcmd may not set __main__
     _failures = 0
-    for t in (test_loft_fallback, test_coons_patch,
-              test_gordon_rectangular_3x3, test_gordon_rectangular_5x5,
-              test_gordon_angled_network, test_gordon_unequal_lengths,
-              test_gordon_consistent_crossing_selection,
-              test_gordon_preserves_user_direction,
-              test_gordon_too_few_curves,
-              test_gordon_rails_pass_through,
-              test_control_poly_curve_explicit_knots,
-              test_rail_roundtrip_clamped, test_rail_roundtrip_explicit_knots,
-              test_rails_to_edges,
-              test_snaputil_seg_dist, test_snaputil_collect_snap_points,
-              test_snaputil_ray_snap_is_depth_accurate,
-              test_snaputil_skips_degenerate_edges,
-              test_snaputil_ray_span_is_bbox_bounded,
-              test_snaputil_axis_snap_stays_on_axis,
-              test_on_curve_constraint_pulls_point_onto_edge,
-              test_snaputil_collect_intersection_points,
-              test_snaputil_intersection_grid_scales_past_old_cliff,
-              test_snaputil_collect_strong_snap_points_includes_intersections,
-              test_snaputil_feature_points_midpoint_and_center,
-              test_snaputil_collect_snap_faces,
-              test_snaputil_constraint_points_perp_and_tangent,
-              test_snaputil_vertex_beats_closer_edge_point,
-              test_snaputil_magnet_lets_body_contact_beat_control_point,
-              test_clean_patch_44_exact_control_net,
-              test_clean_patch_66_exact_control_net,
-              test_clean_patch_rejects_wrong_grid_size,
-              test_project_wire_onto_face,
-              test_trim_face_on_surface_wire,
-              test_trim_face_off_surface_wire_falls_back_to_projection,
-              test_providers_multiloft_is_native_only,
-              test_providers_cover_every_delegated_action,
-              test_engines_validate_providers_healthy,
-              test_engines_validate_providers_catches_typos,
-              test_n_sided_patch_square_smoke,
-              test_n_sided_patch_shared_center_accel,
-              test_n_sided_patch_septic_spokes_curved,
-              test_gregory_star_patch_square_smoke,
-              test_gregory_star_patch_curved_loop,
-              test_gregory_star_patch_triangle,
-              test_star_spoke_septic_end_conditions,
-              test_control_poly_curve_4pt_degree3,
-              test_sketch3d_interp_curve_through_nonplanar_points,
-              test_polyline_fillet_record_in_place,
-              test_sketch3d_wire_mixed_entities,
-              test_sketch3d_wire_ellipse_rectangle,
-              test_sketch3d_dim_solve_drives_points,
-              test_sketch3d_assoc_projection_follows_source,
-              test_sketch3d_slice_projection_follows_source,
-              test_constraint_violations_per_constraint,
-              test_sketch3d_pierce_and_onsurf_follow_source,
-              test_sketch3d_silhouette_follows_source,
-              test_sketch3d_tangent_face_follows_source,
-              test_tangent_to_face_jacobian_matches_numeric,
-              test_tangent_to_face_jacobian_degenerate,
-              test_solve_point_constraints_tangent,
-              test_solve_point_constraints_concentric,
-              test_solve_point_constraints_symmetric,
-              test_solve_point_constraints_mirror,
-              test_solve_point_constraints_g2,
-              test_solve_point_constraints_g2_curved,
-              test_solve_point_constraints_g3,
-              test_g2_jacobian_matches_numeric,
-              test_g3_jacobian_matches_numeric,
-              test_wire_corner_fillet_open_polyline,
-              test_wire_corner_fillet_closed_polyline,
-              test_wire_corner_fillet_per_corner_dict,
-              test_wire_corner_fillet_mixed_wire,
-              test_wire_corner_chamfer_open_polyline,
-              test_sketch3d_wire_bezier_run,
-              test_bezier_curvature_jerk_analytics,
-              test_bezier_handle_constraints_mirrored_and_vector,
-              test_report_single_points_of_failure,
-              test_match_surface_exact_g1_identical_planes,
-              test_match_surface_exact_g1_incompatible_raises,
-              test_match_surface_exact_g2_identical_planes,
-              test_match_surface_exact_g2_curved_reference,
-              test_match_surface_exact_g2_incompatible_raises,
-              test_match_surface_to_references_reports_exact_g2,
-              test_nearest_facing_sides_prefers_parallel_edges,
-              test_blend_surface_antiparallel_edges_not_twisted,
-              test_blend_surface_g2_is_curvature_continuous,
-              test_match_surface_far_tangent_and_g2_stable,
-              test_match_surface_exact_abutting_does_not_fold,
-              test_surface_feature_virtual_thickness,
-              test_extract_iso_curves_from_straight_pipe,
-              test_extract_sections_roundtrips_multi_rail_sweep,
-              test_extract_sections_features_and_split,
-              test_rmf_frames_stable_when_up_lies_in_bend_plane,
-              test_rail_tangent_follows_spine_on_chord_length_rail,
-              test_single_rail_pipe_on_curved_rail_holds_radius_between_stations,
-              test_two_rail_sweep_reproduces_profile_on_nonparallel_rails,
-              test_match_surface_fp_execute_uses_references,
-              test_match_surface_to_references_prefers_exact_g1,
-              test_match_surface_to_references_reports_method,
-              test_match_surface_exact_g1_auto_converts_analytic_surfaces,
-              test_match_surface_exact_g1_with_locally_refined_neighbor,
-              test_side_uv_trimmed_matches_plain_side_uv_when_untrimmed,
-              test_trimmed_boundary_edge_found_for_plain_face,
-              test_trimmed_boundary_edge_detects_ambiguous_fragments,
-              test_match_surface_exact_g1_rejects_trimmed_boundary,
-              test_match_surface_exact_g1_untrimmed_faces_unaffected,
-              test_surface_deviation_is_trim_aware,
-              test_stitch_shell_produces_closed_solid_from_box_faces,
-              test_stitch_shell_reports_free_edges_on_partial_faces,
-              test_stitch_shell_rejects_single_face,
-              test_blend_surface_follows_trimmed_boundary,
-              test_blend_surface_still_works_on_untrimmed_faces,
-              test_marching_squares_shared_grid_reused_across_levels,
-              test_marching_squares_saddle_case_produces_two_segments,
-              test_curvature_comb_well_formed,
-              test_zebra_stripes_on_flat_plane_is_uniform,
-              test_zebra_stripes_on_curved_face_has_contours,
-              test_draft_angle_analysis_vertical_wall_is_zero_draft,
-              test_variable_fillet_solid_box_edge,
-              test_variable_fillet_solid_rejects_single_station,
-              test_variable_fillet_solid_rejects_non_solid,
-              test_variable_fillet_solid_rejects_bad_radius,
-              test_rolling_ball_fillet_between_planes,
-              test_rolling_ball_fillet_rejects_bad_radius,
-              test_multi_rail_fillet_tapered,
-              test_multi_rail_fillet_rejects_single_station,
-              test_multi_rail_sweep_two_rail_equiv,
-              test_multi_rail_sweep_three_rail,
-              test_multi_rail_sweep_more_rails,
-              test_multi_rail_sweep_rejects_fewer_than_two_rails,
-              test_multi_rail_sweep_rejects_no_profiles,
-              test_multi_rail_sweep_interpolates_every_rail,
-              test_multi_rail_sweep_still_follows_the_profiles,
-              test_multi_rail_sweep_interior_rail_changes_the_surface,
-              test_multi_rail_sweep_gordon_route_holds_rails_continuously,
-              test_multi_rail_sweep_gordon_route_curved_interior_rail,
-              test_multi_rail_sweep_gordon_route_is_order_insensitive,
-              test_multi_rail_sweep_spine_fallback_keeps_station_bites,
-              test_multi_rail_sweep_two_rail_exact_delegation,
-              test_multi_rail_sweep_spine_profiles_exact_at_stations,
-              test_multi_rail_sweep_spine_adaptive_bounds_rail_sag,
-              test_multi_rail_sweep_spine_rejects_collapsed_rails,
-              test_single_rail_sweep_straight_pipe_closed_profile,
-              test_single_rail_sweep_preserves_offsets_on_curved_rail,
-              test_rmf_frames_no_twist_flip_on_inflected_spine,
-              test_single_rail_sweep_morphs_multiple_profiles,
-              test_single_rail_sweep_rejects_degenerate_rail,
-              test_spine_invert_first_crossing_on_swaying_profile,
-              test_rail_order_warning_flags_zigzag,
-              test_try_gordon_route_gates,
-              test_global_fair_network_reduces_energy_on_bumpy_patch,
-              test_global_fair_network_keeps_boundary_when_fixed,
-              test_global_fair_network_rejects_empty,
-              test_global_fair_network_rejects_bad_lambda,
-              test_network_fairness_energy_zero_for_planar_grid,
-              test_global_fair_direct_solver_minimizes_energy,
-              test_global_fair_direct_keeps_boundary_fixed,
-              test_global_fair_rejects_bad_solver_and_energy,
-              test_solve_point_constraints_distance,
-              test_solve_point_constraints_coupled,
-              test_solve_point_constraints_over_constrained,
-              test_solve_point_constraints_pins_and_ignores,
-              test_variable_fillet_solid_rejects_curved_law,
-              test_variable_fillet_solid_collinear_three_stations_ok,
-              test_multi_rail_fillet_smooth_monotone_law,
-              test_boolean_union_two_overlapping_boxes,
-              test_boolean_union_rejects_single_solid,
-              test_boolean_union_rejects_non_solid,
-              test_boolean_subtract_removes_volume,
-              test_boolean_subtract_rejects_empty_tools,
-              test_boolean_intersect_overlapping_boxes,
-              test_boolean_intersect_rejects_disjoint_solids,
-              test_fit_surface_to_scan_recovers_flat_plane,
-              test_fit_surface_to_scan_follows_curved_heightfield,
-              test_fit_surface_to_scan_rejects_too_few_points,
-              test_fit_surface_to_scan_rejects_degenerate_cloud,
-              test_fit_surface_to_scan_explicit_projection_normal,
-              test_export_svg_drawing_writes_file,
-              test_export_svg_drawing_rejects_no_edges,
-              test_hidden_line_projection_if_drawing_available,
-              test_plane_base_normal,
-              test_mirror_point,
-              test_find_symmetric_pairs,
-              test_mirror_shape,
-              test_interpolate_curve_parameterizations,
-              test_elevate_curve_degree_preserves_geometry,
-              test_fair_curve_reduces_strain_energy,
-              test_curve_role_tagging):
+    for t in _all_tests():
         try:
             t()
         except Exception as e:

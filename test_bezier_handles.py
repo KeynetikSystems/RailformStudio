@@ -153,17 +153,25 @@ def test_endpoint_continuity_g1_to_face():
 # execs scripts with __name__ set to the module name, which made this
 # suite a silent no-op under freecadcmd (exit 0, zero tests run). Match
 # test_core.py: run unconditionally and exit nonzero on any failure.
+def _all_tests():
+    """Every test_* function in this module, in DEFINITION order.
+
+    This runner used to be a hand-maintained tuple of names and it rotted:
+    tests were added to the file but never added to the tuple, so they silently
+    never ran (six of them by the time this was replaced) and nothing anywhere
+    reported that. A test that is defined but never executed is worse than no
+    test at all -- it is a false insurance policy. Discovery means a new
+    test_* function runs the moment it is written.
+    """
+    found = [(fn.__code__.co_firstlineno, name, fn)
+             for name, fn in list(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    return [fn for _line, _name, fn in sorted(found)]
+
+
 import traceback as _tb
 _failures = 0
-for _t in (test_bezier_handle_collinear_aligned,
-           test_bezier_handle_free_cusp,
-           test_bezier_handle_tension_and_angle,
-           test_bezier_rubberband_sampling,
-           test_bezier_curve_shape_with_handles,
-           test_endpoint_continuity_g1_to_circle,
-           test_endpoint_continuity_g2_curvature_match,
-           test_endpoint_continuity_g3_jerk_match,
-           test_endpoint_continuity_g1_to_face):
+for _t in _all_tests():
     try:
         _t()
     except Exception as _e:

@@ -508,25 +508,14 @@ def clean_patch_surface(grid, degree=None, weights=None):
 
 
 
-def _grid_weights_from_selection(n):
-    """Optional NxN weight grid, parallel to _grid_points_from_selection:
-    if the SAME selection carries per-point weight annotations (e.g. a
-    point object exposing a 'Weight' property), collect them in the same
-    row-major order; otherwise return None (non-rational patch, the
-    existing behavior)."""
-    import FreeCADGui
-    sel = FreeCADGui.Selection.getSelectionEx()
-    weights = []
-    for so in sel:
-        for sub in (so.SubObjects or []):
-            if getattr(sub, "ShapeType", "") == "Vertex":
-                weights.append(float(getattr(so.Object, "Weight", 1.0)))
-        if not so.SubObjects and getattr(so.Object, "Shape", None):
-            weights.extend([float(getattr(so.Object, "Weight", 1.0))] * len(so.Object.Shape.Vertexes))
-    if len(weights) != n * n or all(w == 1.0 for w in weights):
-        return None
-    return weights
-
+# NOTE: two selection-driven helpers used to live right here
+# (_grid_weights_from_selection and _run_clean_patch). Both were dead -- no
+# caller anywhere in the workbench -- and both imported FreeCADGui, which this
+# package may not do (see the module docstring: everything here must stay
+# importable by `freecadcmd test_core.py`). _run_clean_patch also called a
+# _grid_points_from_selection that does not exist anywhere, so it raised
+# NameError on the first line it reached. Removed rather than fixed: a
+# selection reader belongs in the GUI layer (commands/), not in core.
 
 
 def clean_patch_44(grid, weights=None):
@@ -583,21 +572,6 @@ def clean_patch_66(grid, weights=None):
 
     return clean_patch_surface(grid, degree=5, weights=weights)
 
-
-
-def _run_clean_patch(n, label):
-    import FreeCAD
-    from rfstudio import core
-    pts = _grid_points_from_selection(n)          # raises on bad selection
-    grid = [pts[i * n:(i + 1) * n] for i in range(n)]
-    flat_w = _grid_weights_from_selection(n)
-    wgrid = ([flat_w[i * n:(i + 1) * n] for i in range(n)]
-            if flat_w is not None else None)
-    fn = core.clean_patch_44 if n == 4 else core.clean_patch_66
-    doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
-    obj = doc.addObject("Part::Feature", label)
-    obj.Shape = fn(grid, weights=wgrid)
-    doc.recompute()
 
 
 def knots_from_shape(shape):
@@ -1018,10 +992,8 @@ __all__ = [
     'fair_curve',
     'bezier_curve_shape',
     'clean_patch_surface',
-    '_grid_weights_from_selection',
     'clean_patch_44',
     'clean_patch_66',
-    '_run_clean_patch',
     'knots_from_shape',
     'polyline',
     'sketch3d_wire',

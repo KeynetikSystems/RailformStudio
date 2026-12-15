@@ -88,6 +88,12 @@ properties:
   ExtendSurf, BlendSurf, BlendSurfClosed, N-sided). The surface is rebuilt on
   each recompute and thickened from scratch, so nothing compounds and setting
   `Thickness` back to `0` restores the plain surface.
+- Every feature also has a read-only **Status**: `OK`, a plain-language reason
+  when its inputs are not enough to build ("a two-rail sweep needs exactly 2
+  rails (have 1)"), `Built with warning: ...` when it succeeded by a degraded
+  route, or `Failed: <reason>`. A feature that cannot build has an **empty
+  Shape** -- it does not keep the previous surface, so a failed edit can never
+  masquerade as a successful one.
 - Run **Inspect → Surface review** for the numeric continuity report on any
   selection of faces.
 

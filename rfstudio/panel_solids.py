@@ -154,21 +154,7 @@ class BooleanPanel(_EditPanelBase):
         self._tools_lbl.setText("Tools: (none)")
         self.recompute()
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self, *args):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         has_base = bool(getattr(self.obj, "Base", None))
         has_tools = bool(getattr(self.obj, "Tools", None))
         shp = getattr(self.obj, "Shape", None)
@@ -290,21 +276,7 @@ class MeshToSurfacePanel(_EditPanelBase):
         self.obj.ProjectionNormal = Vector(x, y, z)
         self.recompute()
 
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self, *args):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         has_source = bool(getattr(self.obj, "Source", None))
         shp = getattr(self.obj, "Shape", None)
         shape_ok = shp is not None and not shp.isNull() and shp.Faces
@@ -444,17 +416,7 @@ class HiddenLineExportPanel(_EditPanelBase):
         self.obj.Direction = Vector(x, y, z)
         self.recompute()
 
-    def recompute(self, *args):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         has_sources = bool(getattr(self.obj, "Sources", None))
         shp = getattr(self.obj, "Shape", None)
         shape_ok = shp is not None and not shp.isNull() and shp.Edges
@@ -633,12 +595,17 @@ class MirrorPanel(_EditPanelBase):
         self.recompute()
 
     def _set(self, name, value):
-        setattr(self.obj, name, value)
+        # The one panel that needs more than property+recompute: "Pick from
+        # model" is a transient UI-only plane value that toggles the
+        # in-viewport face picker (see _start_pick_mode).
         if name == "Plane" and value == "Pick from model":
+            setattr(self.obj, name, value)
             self._start_pick_mode()
-        elif name == "Plane" and self._pick_mode:
+            self.recompute()
+            return
+        if name == "Plane" and getattr(self, "_pick_mode", False):
             self._stop_pick_mode()
-        self.recompute()
+        super()._set(name, value)
 
     def _start_pick_mode(self):
         """Start face picking mode to select a plane from the model."""
@@ -787,17 +754,7 @@ class MirrorPanel(_EditPanelBase):
         except Exception:
             pass
 
-    def recompute(self, *args):
-        if self.live is None or self.live.isChecked():
-            try:
-                self._recompute_obj()
-            except Exception as exc:
-                self._status.setText("Failed: %s" % exc)
-                self._status.setStyleSheet(
-                    "color:#c0392b;font-size:11px;padding:4px 0;")
-                self._defer_gui_update()
-                return
-            self._defer_gui_update()
+    def _update_status(self):
         has_source = bool(getattr(self.obj, "Source", None))
         shp = getattr(self.obj, "Shape", None)
         shape_ok = shp is not None and not shp.isNull()

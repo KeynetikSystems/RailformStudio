@@ -315,6 +315,27 @@ _PANEL_COMMANDS = {
                         "Stitch shell",
                         "Sew a selection of faces into a continuous shell (re-editable).",
                         "rfs_stitch.svg"),
+    # ---- Inspect ---------------------------------------------------------
+    # Both of these were MISSING from this registry: the panels existed and
+    # taskpanels exported them, the Inspect menu and the tool shelf both
+    # referenced the ids, and `_PANEL_NEEDS_SELECTION` even gated one of them --
+    # but FreeCAD never got an addCommand, so "Surface review" and "Workflow
+    # guide" (including the shelf's "New here? Open the Workflow guide" link)
+    # were dead buttons. Nothing caught it because the test that covers the
+    # curated command set was itself never added to the runner's list (now
+    # fixed: the runner discovers test_* functions, and
+    # test_every_referenced_command_is_registered checks every id the UI names).
+    "RFS_SurfaceReview": (lambda: taskpanels.SurfaceReviewPanel(),
+                          "Surface review",
+                          "Continuity (G0/G1/G2) plus draft-angle summary for "
+                          "the selected faces.",
+                          "rfs_surface_review.svg"),
+    "RFS_WorkflowGuide": (lambda: taskpanels.WorkflowGuidePanel(),
+                          "Workflow guide",
+                          "Step-by-step surfacing checklist for the current "
+                          "model.",
+                          "rfs_workflow.svg"),
+
     # ---- Solids / Exchange ----------------------------------------------
     "RFS_MeshToSurface": (lambda: taskpanels.MeshToSurfacePanel(),
                           "Mesh to surface",

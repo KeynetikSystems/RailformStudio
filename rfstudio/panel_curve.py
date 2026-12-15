@@ -2577,15 +2577,10 @@ class CurvePanel(_EditPanelBase):
             statusbar.flash("Invalid input: %s" % exc, error=True)
 
     # ---- settings + recompute ---- #
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self, gui=True):
-        if getattr(self, "live", None) is None or self.live.isChecked():
-            self._recompute_obj()
-            if gui:
-                self._defer_gui_update()
+    # _set / recompute come from panel_base._RecomputeGuard: property write,
+    # live-preview toggle, deferred redraw, and a visible message if the
+    # curve fails to build. CurvePanel has no status label, so failures land
+    # on the status bar + Report view (see _show_recompute_error).
 
     # ---- commit/abort hooks (see _EditPanelBase) ---- #
     def _pre_accept(self):
@@ -3156,14 +3151,6 @@ class BlendPanel(_EditPanelBase):
             self.obj.Curve1 = sel[0]
         if len(sel) >= 2:
             self.obj.Curve2 = sel[1]
-
-    def _set(self, name, value):
-        setattr(self.obj, name, value)
-        self.recompute()
-
-    def recompute(self):
-        self._recompute_obj()
-        self._defer_gui_update()
 
     # ---- UI ---- #
     def _add_converter_controls(self):
