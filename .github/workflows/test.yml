@@ -2,90 +2,67 @@ name: Headless Tests
 
 on:
   push:
-    branches: [main, master, ux-improvements]
+    branches: [main]
   pull_request:
-    branches: [main, master, ux-improvements]
+    branches: [main]
 
 jobs:
-  test:
-    name: Headless Tests (freecadcmd)
+  freecad:
+    name: Headless Tests (FreeCAD 1.1, Ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    
+    timeout-minutes: 45
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Set up FreeCAD
-        uses: freecad/freecad-github-actions@master
-        with:
-          version: '1.1'
-          
+      # There is no maintained "setup FreeCAD" action; the previous
+      # freecad/freecad-github-actions reference 404'd and every run
+      # failed in 0s without executing a job. Use the official release
+      # AppImage instead: download, extract (no FUSE needed), PATH it.
+      - name: Set up FreeCAD 1.1.0 (official AppImage)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          curl -L -o FreeCAD.AppImage https://github.com/FreeCAD/FreeCAD/releases/download/1.1.0/FreeCAD_1.1.0-Linux-x86_64-py311.AppImage
+          chmod +x FreeCAD.AppImage
+          ./FreeCAD.AppImage --appimage-extract > /dev/null
+          echo "$PWD/squashfs-root/usr/bin" >> "$GITHUB_PATH"
+          freecadcmd --version
+
+      # Each suite exits nonzero on failure (test_core/test_panel_logic
+      # count failures and sys.exit(1); test_provider_chains exits 1;
+      # test_bezier_handles runs unconditionally -- freecadcmd sets
+      # __name__ to the module name, so a __main__ guard is a no-op).
       - name: Run headless core tests
-        run: |
-          cd ${{ github.workspace }}
-          freecadcmd test_core.py
-          
-      - name: Run panel logic tests
-        run: |
-          cd ${{ github.workspace }}
-          freecadcmd test_panel_logic.py
-          
-      - name: Run provider chain validation
-        run: |
-          cd ${{ github.workspace }}
-          python3 -c "
-import sys
-sys.path.insert(0, '.')
-import FreeCAD
-from rfstudio import engines, deps
-problems = engines.validate_providers()
-if problems:
-    print('PROVIDER CHAIN PROBLEMS:')
-    for p in problems:
-        print(f'  {p}')
-    sys.exit(1)
-print('Provider chains OK')
-"
-          
-      - name: Run single points of failure check
-        run: |
-          cd ${{ github.workspace }}
-          python3 -c "
-import sys
-sys.path.insert(0, '.')
-import FreeCAD
-from rfstudio import engines, deps
-# At minimum, critical commands should have native fallback
-critical = ['RFS_Trim', 'RFS_SketchOnSurf', 'RFS_BlendSurf']
-single_points = deps.report_single_points_of_failure(engines.PROVIDERS)
-for cmd in critical:
-    if cmd in single_points:
-        print(f'CRITICAL: {cmd} has no native fallback!')
-        sys.exit(1)
-print('Critical commands have native fallbacks')
-"
+        run: freecadcmd test_core.py
 
-  test-imports:
-    name: GUI Import Tests (smoke)
+      - name: Run panel logic tests
+        run: freecadcmd test_panel_logic.py
+
+      - name: Run Bezier handle tests
+        run: freecadcmd test_bezier_handles.py
+
+      - name: Run provider chain validation
+        run: freecadcmd test_provider_chains.py
+
+  plain-python:
+    name: GUI harness + panel base (stock Python, no FreeCAD)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: test
-    
+    timeout-minutes: 10
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Set up FreeCAD
-        uses: freecad/freecad-github-actions@master
-        with:
-          version: '1.1'
-          
-      - name: Run GUI import tests
-        run: |
-          cd ${{ github.workspace }}
-          freecadcmd rfstudio/test_gui_imports.py
+      # These suites fake FreeCAD/Qt (or need no FreeCAD at all), so
+      # they run best under the runner's stock python3 -- NOT under
+      # freecadcmd, where a real FreeCAD module would shadow the fakes.
+      - name: Run GUI import harness
+        run: python3 rfstudio/test_gui_imports.py
+
+      - name: Run GUI harness mutation self-test
+        run: python3 test_gui_checks_selftest.py
+
+      - name: Run panel base tests (mocked Qt)
+        run: python3 test_panel_base.py

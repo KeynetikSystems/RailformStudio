@@ -597,6 +597,7 @@ def test_point_involved_constraints():
 
 
 if __name__ == "__main__" or True:  # freecadcmd may not set __main__
+    _failures = 0
     for t in (test_readiness_ok, test_readiness_no_inputs_yet,
               test_readiness_below_minimum, test_readiness_above_maximum,
               test_loft_readiness, test_offset_thicken_readiness,
@@ -638,6 +639,9 @@ if __name__ == "__main__" or True:  # freecadcmd may not set __main__
         try:
             t()
         except Exception as e:
+            _failures += 1
             out("  %-28s FAIL: %s" % (t.__name__, e))
             traceback.print_exc()
-    out("panel_logic tests done")
+    out("panel_logic tests done (%d failures)" % _failures)
+    if _failures:
+        sys.exit(1)

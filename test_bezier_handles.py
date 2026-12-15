@@ -1,6 +1,8 @@
 """Unit tests for Illustrator-style Click-Drag Pen Tool & SolidWorks-style Spline Handles."""
+import os
 import sys
 import math
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import FreeCAD
 from FreeCAD import Vector
 import Part
@@ -147,14 +149,28 @@ def test_endpoint_continuity_g1_to_face():
     assert abs(p1.z - 0.0) < 1e-9, f"Expected Z=0.0 on face plane, got {p1.z}"
     out(f"  endpoint snap G1 face    OK  handle={p1}")
 
-if __name__ == "__main__":
-    test_bezier_handle_collinear_aligned()
-    test_bezier_handle_free_cusp()
-    test_bezier_handle_tension_and_angle()
-    test_bezier_rubberband_sampling()
-    test_bezier_curve_shape_with_handles()
-    test_endpoint_continuity_g1_to_circle()
-    test_endpoint_continuity_g2_curvature_match()
-    test_endpoint_continuity_g3_jerk_match()
-    test_endpoint_continuity_g1_to_face()
-    print("All Bezier Handle & Pen Tool tests passed!")
+# NOTE: deliberately NO `if __name__ == "__main__":` guard -- freecadcmd
+# execs scripts with __name__ set to the module name, which made this
+# suite a silent no-op under freecadcmd (exit 0, zero tests run). Match
+# test_core.py: run unconditionally and exit nonzero on any failure.
+import traceback as _tb
+_failures = 0
+for _t in (test_bezier_handle_collinear_aligned,
+           test_bezier_handle_free_cusp,
+           test_bezier_handle_tension_and_angle,
+           test_bezier_rubberband_sampling,
+           test_bezier_curve_shape_with_handles,
+           test_endpoint_continuity_g1_to_circle,
+           test_endpoint_continuity_g2_curvature_match,
+           test_endpoint_continuity_g3_jerk_match,
+           test_endpoint_continuity_g1_to_face):
+    try:
+        _t()
+    except Exception as _e:
+        _failures += 1
+        print("  FAIL: %s: %s" % (_t.__name__, _e), flush=True)
+        _tb.print_exc()
+if _failures:
+    print("%d Bezier Handle & Pen Tool tests FAILED" % _failures, flush=True)
+    sys.exit(1)
+print("All Bezier Handle & Pen Tool tests passed!")

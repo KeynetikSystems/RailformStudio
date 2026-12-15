@@ -4224,6 +4224,7 @@ def test_curve_role_tagging():
 
 
 if __name__ == "__main__" or True:  # freecadcmd may not set __main__
+    _failures = 0
     for t in (test_loft_fallback, test_coons_patch,
               test_gordon_rectangular_3x3, test_gordon_rectangular_5x5,
               test_gordon_angled_network, test_gordon_unequal_lengths,
@@ -4411,6 +4412,9 @@ if __name__ == "__main__" or True:  # freecadcmd may not set __main__
         try:
             t()
         except Exception as e:
+            _failures += 1
             out("  %-28s FAIL: %s" % (t.__name__, e))
             traceback.print_exc()
-    out("core tests done")
+    out("core tests done (%d failures)" % _failures)
+    if _failures:
+        sys.exit(1)
