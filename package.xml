@@ -4,7 +4,7 @@
   <description>Curated curve-to-surface workbench for automotive-grade modeling. Ships native OCCT implementations of every curated action, so it runs fully standalone; the Curves workbench is an optional fallback engine for a few selections. Adds a workflow-ordered UX and Blender Railform rail import.</description>
   <version>0.1.1</version>
   <date>2026-12-15</date>
-  <maintainer email="fkemuntoh@gmail.com">Kelvin</maintainer>
+  <maintainer email="keynetiksystems@gmail.com">Kelvin</maintainer>
   <license file="LICENSE">GPL-3.0-or-later</license>
   <url type="repository" branch="main">https://github.com/KeynetikSystems/RailformStudio</url>
   <url type="readme">https://github.com/KeynetikSystems/RailformStudio/blob/main/README.md</url>
