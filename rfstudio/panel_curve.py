@@ -265,7 +265,9 @@ class CurvePanel(_EditPanelBase):
         self._lay.addWidget(self.canvas_btn)
 
         # 3. Parameters & Alignment (Expanded by default)
-        self.params_group = _CollapsibleGroup("Parameters & Alignment", collapsed=False)
+        self.params_group = _CollapsibleGroup(
+            "Parameters & Alignment", collapsed=False,
+            pref_key="CurvePanel/Parameters")
         self._scalar_controls(self.params_group.content_layout)
 
         role_row = QtWidgets.QHBoxLayout()
@@ -283,13 +285,16 @@ class CurvePanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live, "CurvePanel")
         self.params_group.content_layout.addWidget(self.live)
+        self._add_apply_button(self.params_group.content_layout)
         self._lay.addWidget(self.params_group)
 
         # 4. Coordinate Table (Collapsed by default during active drafting or if > 4 points)
         self.coord_group = _CollapsibleGroup(
             "Coordinate Table (%d points)" % len(self._points()),
-            collapsed=self.creating or len(self._points()) > 4
+            collapsed=self.creating or len(self._points()) > 4,
+            pref_key="CurvePanel/CoordTable"
         )
         c_lay = self.coord_group.content_layout
 
@@ -388,7 +393,9 @@ class CurvePanel(_EditPanelBase):
         self._lay.addWidget(self.coord_group)
 
         # 5. Curvature visualization controls (Collapsed by default)
-        self.curv_group = _CollapsibleGroup("Curvature Combs & Quality", collapsed=True)
+        self.curv_group = _CollapsibleGroup(
+            "Curvature Combs & Quality", collapsed=True,
+            pref_key="CurvePanel/Curvature")
         curv_layout = QtWidgets.QHBoxLayout()
         self.show_curvature_checkbox = QtWidgets.QCheckBox("Show curvature")
         self.show_curvature_checkbox.setChecked(False)
@@ -409,7 +416,9 @@ class CurvePanel(_EditPanelBase):
         # 5b. Multi-CV transform (Phase 1: collective translate/scale/rotate
         # of selected control points; works with table multi-select and
         # viewport Ctrl+drag box selection).
-        self.multicv_group = _CollapsibleGroup("Multi-CV Transform", collapsed=True)
+        self.multicv_group = _CollapsibleGroup(
+            "Multi-CV Transform", collapsed=True,
+            pref_key="CurvePanel/MultiCV")
         mc_layout = QtWidgets.QVBoxLayout()
 
         mc_info = QtWidgets.QLabel("0 points selected (Ctrl+click rows, or Ctrl+drag in viewport)")
@@ -457,7 +466,9 @@ class CurvePanel(_EditPanelBase):
         self._lay.addWidget(self.multicv_group)
 
         # 6. Constraints section (Collapsed by default)
-        self.cons_group = _CollapsibleGroup("Geometric Constraints (0 active)", collapsed=True)
+        self.cons_group = _CollapsibleGroup(
+            "Geometric Constraints (0 active)", collapsed=True,
+            pref_key="CurvePanel/Constraints")
         constraints_layout = QtWidgets.QVBoxLayout()
 
         btn_layout = QtWidgets.QHBoxLayout()
@@ -656,6 +667,9 @@ class CurvePanel(_EditPanelBase):
         cb.setChecked(bool(getattr(self.obj, name)))
         cb.toggled.connect(lambda v, n=name: self._set(n, v, immediate=True))
         self._row_ctrl(name, cb)
+        self._register_binding(name, lambda v, w=cb: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
 
     def _add_int_ctrl(self, name):
         sb = QtWidgets.QSpinBox()
@@ -664,6 +678,9 @@ class CurvePanel(_EditPanelBase):
         sb.setValue(int(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row_ctrl(name, sb)
+        self._register_binding(name, lambda v, w=sb: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
 
     def _add_float_ctrl(self, name):
         sb = QtWidgets.QDoubleSpinBox()
@@ -674,6 +691,9 @@ class CurvePanel(_EditPanelBase):
         sb.setValue(float(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row_ctrl(name, sb)
+        self._register_binding(name, lambda v, w=sb: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
     def _add_enum_ctrl(self, name):
         cb = QtWidgets.QComboBox()
@@ -697,6 +717,9 @@ class CurvePanel(_EditPanelBase):
         cb.currentTextChanged.connect(
             lambda v, n=name: self._set(n, v, immediate=True))
         self._row_ctrl(name, cb)
+        self._register_binding(name, lambda v, w=cb: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)) if v is not None else None)
 
     # ---- symmetric editing (model only half) ------------------------ #
     def _toggle_insert_on_click(self, on):
@@ -767,6 +790,74 @@ class CurvePanel(_EditPanelBase):
             self.obj.Weights = self._weights
         self.recompute()
 
+    def _make_table_row(self, i, p):
+        """Build one coordinate-table row (X/Y/Z spins + weight + delete
+        button) and return its spins tuple. Extracted so _fill_table
+        can build only NEW rows on append instead of recreating every
+        row widget on every refresh (was O(N^2) widget churn while
+        placing points)."""
+        spins = []
+        for j, val in enumerate((p.x, p.y, p.z)):
+            sp = _CoordSpin(lambda r=i: self._focus_row(r))
+            sp.setValue(val)
+            sp.setMaximumWidth(92)
+            sp.setMinimumWidth(40)
+            sp.setAlignment(QtCore.Qt.AlignRight)
+            sp.valueChanged.connect(lambda v, r=i, c=j: self._on_spin_changed(r, c))
+            self.table.setCellWidget(i, j, sp)
+            spins.append(sp)
+        if self.kind == "ControlCurve":
+            w_spin = _WeightSpin(lambda r=i: self._focus_row(r))
+            w_spin.setValue(self._weights[i] if i < len(self._weights) else 1.0)
+            w_spin.setMaximumWidth(92)
+            w_spin.setMinimumWidth(40)
+            w_spin.setAlignment(QtCore.Qt.AlignRight)
+            w_spin.valueChanged.connect(lambda v, r=i, c=3: self._on_spin_changed(r, c))
+            self.table.setCellWidget(i, 3, w_spin)
+            spins.append(w_spin)
+        else:
+            w_label = QtWidgets.QLabel(
+                str(self._weights[i] if i < len(self._weights) else 1.0))
+            w_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            w_label.setStyleSheet("color:%s;" % _muted_color())
+            self.table.setCellWidget(i, 3, w_label)
+            spins.append(w_label)
+        del_btn = _delete_cell_button()
+        del_btn.clicked.connect(lambda checked=False, r=i: self._delete_row(r))
+        self.table.setCellWidget(i, 4, del_btn)
+        return tuple(spins)
+
+    def _sync_table_values(self, pts, rows):
+        """Update existing row widgets in place (signal-guarded via
+        _sync, which _on_spin_changed already honors)."""
+        self._sync = True
+        try:
+            for i, p in enumerate(pts):
+                if i >= len(rows):
+                    break
+                spins = rows[i]
+                spins[0].setValue(p.x)
+                spins[1].setValue(p.y)
+                spins[2].setValue(p.z)
+                w = self._weights[i] if i < len(self._weights) else 1.0
+                if self.kind == "ControlCurve":
+                    spins[3].setValue(w)
+                else:
+                    spins[3].setText(str(w))
+        finally:
+            self._sync = False
+
+    def _sync_external_state(self):
+        """External Points/property edits (property editor, tree, undo):
+        scalar bindings sync via the base, plus refresh the coordinate
+        table (incremental _fill_table makes this cheap)."""
+        super()._sync_external_state()
+        try:
+            if getattr(self, "table", None) is not None:
+                self._fill_table()
+        except Exception:
+            pass
+
     def _fill_table(self):
         pts = self._points()
         if hasattr(self, "coord_group"):
@@ -776,41 +867,26 @@ class CurvePanel(_EditPanelBase):
             self._weights.extend([1.0] * (len(pts) - len(self._weights)))
         elif len(self._weights) > len(pts):
             self._weights = self._weights[:len(pts)]
-        self.table.setRowCount(len(pts))
-        self._rows = []
-        for i, p in enumerate(pts):
-            spins = []
-            # X, Y, Z
-            for j, val in enumerate((p.x, p.y, p.z)):
-                sp = _CoordSpin(lambda r=i: self._focus_row(r))
-                sp.setValue(val)
-                sp.setMaximumWidth(92)
-                sp.setMinimumWidth(40)
-                sp.setAlignment(QtCore.Qt.AlignRight)
-                sp.valueChanged.connect(lambda v, r=i, c=j: self._on_spin_changed(r, c))
-                self.table.setCellWidget(i, j, sp)
-                spins.append(sp)
-            # Weight
-            if self.kind == "ControlCurve":
-                w_spin = _WeightSpin(lambda r=i: self._focus_row(r))
-                w_spin.setValue(self._weights[i] if i < len(self._weights) else 1.0)
-                w_spin.setMaximumWidth(92)
-                w_spin.setMinimumWidth(40)
-                w_spin.setAlignment(QtCore.Qt.AlignRight)
-                w_spin.valueChanged.connect(lambda v, r=i, c=3: self._on_spin_changed(r, c))
-                self.table.setCellWidget(i, 3, w_spin)
-                spins.append(w_spin)
-            else:
-                w_label = QtWidgets.QLabel(str(self._weights[i] if i < len(self._weights) else 1.0))
-                w_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                w_label.setStyleSheet("color:%s;" % _muted_color())
-                self.table.setCellWidget(i, 3, w_label)
-                spins.append(w_label)
-            # Delete button
-            del_btn = _delete_cell_button()
-            del_btn.clicked.connect(lambda checked=False, r=i: self._delete_row(r))
-            self.table.setCellWidget(i, 4, del_btn)
-            self._rows.append(tuple(spins))
+        old_rows = getattr(self, "_rows", None) or []
+        if old_rows and len(old_rows) == len(pts):
+            # Same count (drag commit, fair/elevate/multi-CV refresh):
+            # update values in place -- no widget recreation.
+            self._sync_table_values(pts, old_rows)
+        elif old_rows and len(pts) > len(old_rows):
+            # Append-only (placing points one by one): sync existing
+            # rows in place, build only the new tail rows. (Shrinks and
+            # reorders fall through to the full rebuild below, since
+            # row widgets capture their index in signal lambdas.)
+            self._sync_table_values(pts[:len(old_rows)], old_rows)
+            self.table.setRowCount(len(pts))
+            for i in range(len(old_rows), len(pts)):
+                old_rows.append(self._make_table_row(i, pts[i]))
+            self._rows = old_rows
+        else:
+            self.table.setRowCount(len(pts))
+            self._rows = []
+            for i, p in enumerate(pts):
+                self._rows.append(self._make_table_row(i, p))
         self._hide_gizmo()
         # Point count/order may have changed -- re-derive the symmetric
         # pairing if the toggle is already on, so a subsequent drag maps
@@ -1669,8 +1745,7 @@ class CurvePanel(_EditPanelBase):
                     "SoLocation2Event", self._on_move_pick)
                 self._cb_key = view.addEventCallback(
                     "SoKeyboardEvent", self._on_key)
-                self._snap_cands = self._collect_snap_cands()
-                self._snap_shapes = self._collect_snap_shapes()
+                self._ensure_snap_cache()
                 self._build_snap_overlay(view)
                 self._ensure_rubberband(view)
                 from rfstudio import statusbar
@@ -1787,6 +1862,29 @@ class CurvePanel(_EditPanelBase):
                 snaputil.collect_snap_shapes(self.obj.Document,
                                              exclude=self.obj)]
 
+    def _snap_cache_stamp(self):
+        """Cheap invalidation stamp for the snap caches: object count +
+        names. Re-collecting candidates/shapes scans every vertex/edge
+        in the document -- doing that on EVERY placed point made long
+        draw sessions slower and slower. The caches exclude self.obj,
+        so appending points to the panel's own curve cannot stale
+        them; only document membership changes can."""
+        try:
+            doc = self.obj.Document
+            return (len(doc.Objects), tuple(o.Name for o in doc.Objects))
+        except Exception:
+            return None
+
+    def _ensure_snap_cache(self):
+        stamp = self._snap_cache_stamp()
+        if stamp is None:
+            return
+        if getattr(self, "_snap_stamp_cached", None) != stamp \
+                or getattr(self, "_snap_kinded", None) is None:
+            self._snap_cands = self._collect_snap_cands()
+            self._snap_shapes = self._collect_snap_shapes()
+            self._snap_stamp_cached = stamp
+
     def _on_draw_click(self, ev):
         """Handle mouse clicks in draw mode - add points continuously."""
         if ev.get("Type") != "SoMouseButtonEvent" or ev.get("State") != "DOWN":
@@ -1812,11 +1910,11 @@ class CurvePanel(_EditPanelBase):
                     self.doc.commitTransaction()
                     self._pick_count += 1
                     self.doc.openTransaction("Draw %s" % self.kind)
-                # Add the point to our drawing list
-                self._draw_points.append(pt)
-                # Update the snap candidates to include our new points
-                self._snap_cands = self._collect_snap_cands()
-                self._snap_shapes = self._collect_snap_shapes()
+                # Add the point to our drawing list. (No snap recollect:
+                # candidates exclude self.obj, so our own new points
+                # were never in the cache anyway -- recollecting scanned
+                # the whole document per click for nothing. Cache
+                # lifetime is governed by _ensure_snap_cache's stamp.)
                 # Update snap overlay
                 if self._snap_coin_root is not None:
                     self._snap_coord_draw.point.set1Value(
@@ -1861,8 +1959,7 @@ class CurvePanel(_EditPanelBase):
                 return
             pos = ev["Position"]
             snap_px = snaputil._snap_tolerance_mm(view, 4.0)
-            if getattr(self, "_snap_kinded", None) is None:
-                self._snap_kinded = snaputil.collect_strong_snap_points_kinded(doc, exclude=self.obj)
+            self._ensure_snap_cache()
             best, best_kind = snaputil.nearest_snap_ranked_kind(
                 view, self._snap_kinded, getattr(self, "_snap_shapes", []),
                 pos, snap_px)
@@ -2187,8 +2284,7 @@ class CurvePanel(_EditPanelBase):
                 return
             pos = ev["Position"]
             snap_px = snaputil._snap_tolerance_mm(view, 4.0)
-            if getattr(self, "_snap_kinded", None) is None:
-                self._snap_kinded = snaputil.collect_strong_snap_points_kinded(doc, exclude=self.obj)
+            self._ensure_snap_cache()
             best, best_kind = snaputil.nearest_snap_ranked_kind(
                 view, self._snap_kinded, getattr(self, "_snap_shapes", []),
                 pos, snap_px)
@@ -2389,12 +2485,9 @@ class CurvePanel(_EditPanelBase):
                     self._pen_start_pos = pos
                     self._pen_dragged = False
 
-                    self._snap_cands = self._collect_snap_cands()
-                    self._snap_shapes = self._collect_snap_shapes()
+                    # (snap cache reused -- see _ensure_snap_cache)
                     self._update_pen_overlay(view, pt, pt, pt)
                 else:
-                    self._snap_cands = self._collect_snap_cands()
-                    self._snap_shapes = self._collect_snap_shapes()
                     self._update_rubberband(view, pt)
 
             elif state == "UP":
@@ -3117,6 +3210,7 @@ class BlendPanel(_EditPanelBase):
     """Blend curve between two existing curves (auto-detects facing ends)."""
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "BlendCurvePanel"
         self._start_edit(edit_obj, "Blend curve",
                           lambda: parametric.make_curve("BlendCurve", self.doc))
 
@@ -3128,15 +3222,23 @@ class BlendPanel(_EditPanelBase):
         # AttributeError before the panel could ever open.
         self._lay = lay
         lay.addWidget(QtWidgets.QLabel("Select two curves, then assign:"))
+        self._slot_labels = {}
         for slot_name in ("Curve1", "Curve2"):
             r = QtWidgets.QHBoxLayout()
             lbl = QtWidgets.QLabel(slot_name + ": " + self._name(slot_name))
+            self._slot_labels[slot_name] = lbl
             b = QtWidgets.QPushButton("Set source from selection")
             b.clicked.connect(lambda c=False, s=slot_name, l=lbl: self._assign(s, l))
             r.addWidget(lbl)
             r.addStretch(1)
             r.addWidget(b)
             lay.addLayout(r)
+        if not getattr(self.obj, "Curve1", None):
+            self._live_selection_target = lambda: self._assign(
+                "Curve1", self._slot_labels["Curve1"])
+        elif not getattr(self.obj, "Curve2", None):
+            self._live_selection_target = lambda: self._assign(
+                "Curve2", self._slot_labels["Curve2"])
 
         self.cont = QtWidgets.QComboBox()
         self.cont.addItems(["G1", "G2", "G3"])
@@ -3155,8 +3257,15 @@ class BlendPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self._wire_live_checkbox(self.live)
+        self._wire_live_checkbox(self.live, "BlendCurvePanel")
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        self._register_binding("Continuity", lambda v, w=self.cont: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)))
+        self._register_binding("Scale", lambda v, w=self.scale: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
         if self.creating:
             self._prefill()
@@ -3180,6 +3289,7 @@ class BlendPanel(_EditPanelBase):
             setattr(self.obj, slot, sel[0])
             lbl.setText(slot + ": " + self._name(slot))
             self.recompute()
+            self._advance_slot_target(slots=("Curve1", "Curve2"))
 
     def _prefill(self):
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()

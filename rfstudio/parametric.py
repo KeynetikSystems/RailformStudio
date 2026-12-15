@@ -331,7 +331,7 @@ class GordonFP(_BaseFP):
             return ("a Gordon surface needs at least 2 U curves and 2 V "
                     "curves (have %d U, %d V)" % (len(u), len(v)))
         obj.Shape = core.gordon_network(u, v,
-                                        samples_per_curve=_preview_n(self, obj.Samples, 10))
+                                        samples_per_curve=_preview_n(self, obj.Samples, 6))
         groups.apply_input_visibility(obj, ["UCurves", "VCurves"])
         return None
 

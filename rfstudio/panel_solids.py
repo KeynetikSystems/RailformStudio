@@ -105,6 +105,12 @@ class BooleanPanel(_EditPanelBase):
         self.refine.toggled.connect(
             lambda v: self._set("Refine", v, immediate=True))
         lay.addWidget(self.refine)
+        self._register_binding("Operation", lambda v, w=self.op: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)))
+        self._register_binding("Refine", lambda v, w=self.refine: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
 
         self._status = QtWidgets.QLabel("")
         self._status.setWordWrap(True)
@@ -115,7 +121,8 @@ class BooleanPanel(_EditPanelBase):
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._wire_live_checkbox(self.live, type(self).__name__)
 
         if self.creating:
             sel = [o for o in _selected_objects() if _is_solid(o)]
@@ -125,6 +132,7 @@ class BooleanPanel(_EditPanelBase):
             if len(sel) > 1:
                 self.obj.Tools = sel[1:]
                 self._tools_lbl.setText("Tools: " + self._tools_name())
+        self._live_selection_target = self._assign_base
         self.recompute()
 
     def _base_name(self):
@@ -249,6 +257,21 @@ class MeshToSurfacePanel(_EditPanelBase):
             n_row.addWidget(sb)
             self._n_spins.append(sb)
         lay.addLayout(n_row)
+        self._register_binding("GridU", lambda v, w=self.gu: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
+        self._register_binding("GridV", lambda v, w=self.gv: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
+
+        def _sync_normal(v, spins=self._n_spins):
+            if v is None:
+                return
+            for w, val in zip(spins, (v.x, v.y, v.z)):
+                w.blockSignals(True)
+                w.setValue(float(val))
+                w.blockSignals(False)
+        self._register_binding("ProjectionNormal", _sync_normal)
 
         self._status = QtWidgets.QLabel("")
         self._status.setWordWrap(True)
@@ -259,13 +282,15 @@ class MeshToSurfacePanel(_EditPanelBase):
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._wire_live_checkbox(self.live, type(self).__name__)
 
         if self.creating:
             sel = [o for o in _selected_objects() if o is not self.obj]
             if sel:
                 self.obj.Source = sel[0]
                 self._src_lbl.setText("Source: " + self._src_name())
+        self._live_selection_target = self._assign_source
         self.recompute()
 
     def _src_name(self):
@@ -369,6 +394,15 @@ class HiddenLineExportPanel(_EditPanelBase):
             preset_row.addWidget(b)
         lay.addLayout(preset_row)
 
+        def _sync_direction(v, spins=self._dir_spins):
+            if v is None:
+                return
+            for w, val in zip(spins, (v.x, v.y, v.z)):
+                w.blockSignals(True)
+                w.setValue(float(val))
+                w.blockSignals(False)
+        self._register_binding("Direction", _sync_direction)
+
         self._status = QtWidgets.QLabel("")
         self._status.setWordWrap(True)
         self._status.setStyleSheet(
@@ -382,13 +416,15 @@ class HiddenLineExportPanel(_EditPanelBase):
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._wire_live_checkbox(self.live, type(self).__name__)
 
         if self.creating:
             sel = [o for o in _selected_objects() if o is not self.obj]
             if sel:
                 self.obj.Sources = sel
                 self._src_lbl.setText("Sources: " + self._src_name())
+        self._live_selection_target = self._add_sources
         self.recompute()
 
     def _src_name(self):
@@ -569,6 +605,17 @@ class MirrorPanel(_EditPanelBase):
         self.weld.toggled.connect(
             lambda v: self._set("WeldSeam", v, immediate=True))
         lay.addWidget(self.weld)
+        self._register_binding("Plane", lambda v, w=self.plane: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)) if v is not None else None)
+        self._register_binding("Base", lambda v: self._update_custom_controls())
+        self._register_binding("Normal", lambda v: self._update_custom_controls())
+        self._register_binding("WeldSeam", lambda v, w=self.weld: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
+        self._register_binding("ShowInputs", lambda v, w=self.show_inputs: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
 
         self._status = QtWidgets.QLabel("")
         self._status.setWordWrap(True)
@@ -579,13 +626,15 @@ class MirrorPanel(_EditPanelBase):
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._wire_live_checkbox(self.live, type(self).__name__)
 
         if self.creating:
             sel = [o for o in _selected_objects() if o is not self.obj]
             if sel:
                 self.obj.Source = sel[0]
                 self._src_lbl.setText("Source: " + self._src_name())
+        self._live_selection_target = self._assign_source
         self.recompute()
 
     def _extra_teardown(self):

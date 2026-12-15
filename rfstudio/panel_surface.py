@@ -34,6 +34,9 @@ class SurfacePanel(_EditPanelBase):
 
     def __init__(self, kind=None, edit_obj=None):
         self.kind = kind or edit_obj.Proxy.Kind
+        self._pref_namespace = "Surface/" + str(self.kind)
+        self._supports_coarse_preview = self.kind in (
+            "Gordon", "Coons", "Sweep", "SweepN", "Match", "N_sidedPatch")
         self._start_edit(edit_obj,
                           ("Create " if edit_obj is None else "Edit ") + self.kind,
                           lambda: parametric.make_surface(self.kind, self.doc))
@@ -99,8 +102,9 @@ class SurfacePanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self._wire_live_checkbox(self.live)
+        self._wire_live_checkbox(self.live, "Surface/" + str(self.kind))
         self._lay.addWidget(self.live)
+        self._add_apply_button(self._lay)
 
         # Consumed input curves (Profiles/Boundaries/U+V curves/...) are
         # auto-hidden once a surface successfully builds (see
@@ -173,13 +177,18 @@ class SurfacePanel(_EditPanelBase):
         # all, so the spins raised AttributeError and execute() ignored
         # them anyway. The FP now declares both; one spin set only.)
         if self.kind == "Match":
-            self.adv_match = _CollapsibleGroup("Advanced: samples / scale", collapsed=True)
+            self.adv_match = _CollapsibleGroup(
+                "Advanced: samples / scale", collapsed=True,
+                pref_key="Surface/Match/Advanced")
             self.adv_match.content_layout.addWidget(QtWidgets.QLabel("Samples"))
             self.samples = QtWidgets.QSpinBox()
             self.samples.setRange(4, 200)
             self.samples.setKeyboardTracking(False)
             self.samples.setValue(int(getattr(obj, "Samples", 24) or 24))
             self.samples.valueChanged.connect(lambda v: self._set("Samples", v))
+            self._register_binding("Samples", lambda v, w=self.samples: (
+                w.blockSignals(True), w.setValue(int(v)),
+                w.blockSignals(False)) if v is not None else None)
             self.adv_match.content_layout.addWidget(self.samples)
 
             self.adv_match.content_layout.addWidget(QtWidgets.QLabel("Scale"))
@@ -190,6 +199,9 @@ class SurfacePanel(_EditPanelBase):
             self.scale.setValue(float(getattr(obj, "Scale", 1.0) or 1.0))
             self.adv_match.content_layout.addWidget(self.scale)
             self.scale.valueChanged.connect(lambda v: self._set("Scale", v))
+            self._register_binding("Scale", lambda v, w=self.scale: (
+                w.blockSignals(True), w.setValue(float(v)),
+                w.blockSignals(False)) if v is not None else None)
             self._lay.addWidget(self.adv_match)
             
             # Skip Samples/Scale in the generic loop
@@ -203,7 +215,9 @@ class SurfacePanel(_EditPanelBase):
         # by default -- nothing is hidden on open -- but now collapsible, so
         # the panel can be reduced to its essential link-list groups once the
         # options are set. _row()/_add_vector() honour self._row_target.
-        opts = _CollapsibleGroup("Options", collapsed=False)
+        opts = _CollapsibleGroup(
+            "Options", collapsed=False,
+            pref_key="Surface/%s/Options" % self.kind)
         self._row_target = opts.content_layout
         try:
             for name in obj.PropertiesList:
@@ -258,12 +272,18 @@ class SurfacePanel(_EditPanelBase):
         cb.currentTextChanged.connect(
             lambda v, n=name: self._set(n, v, immediate=True))
         self._row(name, cb)
+        self._register_binding(name, lambda v, w=cb: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)))
 
     def _add_bool(self, name):
         cb = QtWidgets.QCheckBox()
         cb.setChecked(bool(getattr(self.obj, name)))
         cb.toggled.connect(lambda v, n=name: self._set(n, v, immediate=True))
         self._row(name, cb)
+        self._register_binding(name, lambda v, w=cb: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
 
     def _add_int(self, name):
         sb = QtWidgets.QSpinBox()
@@ -272,6 +292,9 @@ class SurfacePanel(_EditPanelBase):
         sb.setValue(int(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row(name, sb)
+        self._register_binding(name, lambda v, w=sb: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
 
     def _add_float(self, name):
         sb = QtWidgets.QDoubleSpinBox()
@@ -282,6 +305,9 @@ class SurfacePanel(_EditPanelBase):
         sb.setValue(float(getattr(self.obj, name)))
         sb.valueChanged.connect(lambda v, n=name: self._set(n, v))
         self._row(name, sb)
+        self._register_binding(name, lambda v, w=sb: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
     def _add_vector(self, name):
         vec = getattr(self.obj, name)
@@ -297,6 +323,15 @@ class SurfacePanel(_EditPanelBase):
 
         def _commit(*_a, n=name, sp=spins):
             self._set(n, FreeCAD.Vector(sp[0].value(), sp[1].value(), sp[2].value()))
+
+        def _sync_vec(v, sp=spins):
+            if v is None:
+                return
+            for w, val in zip(sp, (v.x, v.y, v.z)):
+                w.blockSignals(True)
+                w.setValue(float(val))
+                w.blockSignals(False)
+        self._register_binding(name, _sync_vec)
         for sb in spins:
             sb.valueChanged.connect(_commit)
         row = QtWidgets.QHBoxLayout()
@@ -1117,6 +1152,7 @@ class LoftPanel(_EditPanelBase):
     """
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "Loft"
         self._start_edit(edit_obj,
                           "Create Loft" if edit_obj is None else "Edit Loft",
                           lambda: parametric.make_surface("Loft", self.doc))
@@ -1221,6 +1257,32 @@ class LoftPanel(_EditPanelBase):
         check_row.addWidget(self._chk_solid)
         ol.addLayout(check_row)
 
+        def _sync_degree(v):
+            if v is None:
+                return
+            self._deg_slider.blockSignals(True)
+            self._deg_slider.setValue(int(v))
+            self._deg_slider.blockSignals(False)
+            self._deg_label.setText(str(int(v)))
+        self._register_binding("MaxDegree", _sync_degree)
+        self._register_binding("Closed", lambda v, w=self._chk_closed: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
+        self._register_binding("Solid", lambda v, w=self._chk_solid: (
+            w.blockSignals(True), w.setChecked(bool(v)),
+            w.blockSignals(False)))
+
+        def _sync_continuity(v):
+            if v is None:
+                return
+            want = 0 if str(v).startswith("G0") else 1
+            for i, b in enumerate(self._cont_bg.buttons()):
+                b.blockSignals(True)
+                b.setChecked(i == want
+                             or (want == 1 and i == 2))
+                b.blockSignals(False)
+        self._register_binding("Continuity", _sync_continuity)
+
         self._lay.addWidget(opt)
 
         # Status line -- same generalized diagnostic SurfacePanel uses
@@ -1236,8 +1298,9 @@ class LoftPanel(_EditPanelBase):
         # Live preview
         self._live = QtWidgets.QCheckBox("Live preview")
         self._live.setChecked(True)
-        self._wire_live_checkbox(self._live)
+        self._wire_live_checkbox(self._live, "Loft")
         self._lay.addWidget(self._live)
+        self._add_apply_button(self._lay)
 
         # See SurfacePanel's matching checkbox: Profiles/GuideRails get
         # auto-hidden once the loft builds successfully, so a job with
@@ -1312,6 +1375,7 @@ class OffsetThickenPanel(_EditPanelBase):
     def __init__(self, mode="Offset", edit_obj=None):
         assert mode in ("Offset", "Thicken")
         self.mode = mode
+        self._pref_namespace = "OffsetThicken/" + mode
         self._start_edit(edit_obj,
                           ("Create " if edit_obj is None else "Edit ") + mode,
                           lambda: parametric.make_surface(mode, self.doc))
@@ -1370,14 +1434,27 @@ class OffsetThickenPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self._wire_live_checkbox(self.live)
+        self._wire_live_checkbox(self.live, "OffsetThicken/" + self.mode)
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        self._register_binding(prop, lambda v, w=self.val: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
+        self._register_binding("Tolerance", lambda v, w=self.tol: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
+        if self.symmetric is not None:
+            self._register_binding(
+                "Symmetric", lambda v, w=self.symmetric: (
+                    w.blockSignals(True), w.setChecked(bool(v)),
+                    w.blockSignals(False)))
 
         if self.creating:
             sel = [o for o in _selected_objects() if o is not self.obj]
             if sel:
                 self.obj.Source = sel[0]
                 self._src_lbl.setText("Source: " + self._name())
+        self._live_selection_target = self._assign_source
         self.recompute()
 
     def _name(self):
@@ -1412,6 +1489,7 @@ class ShellPanel(_EditPanelBase):
     already exists."""
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "Shell"
         self._start_edit(edit_obj,
                           "Create Shell" if edit_obj is None else "Edit Shell",
                           lambda: parametric.make_surface("Shell", self.doc))
@@ -1461,9 +1539,14 @@ class ShellPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self._wire_live_checkbox(self.live)
+        self._wire_live_checkbox(self.live, "Shell")
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        self._register_binding("Thickness", lambda v, w=self.thk: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
+        self._live_selection_target = self._assign_solid
         self._update_status()
 
     def _src_name(self):
@@ -1653,6 +1736,8 @@ class BlendSurfPanel(_EditPanelBase):
     engines.NATIVE_OVERRIDES)."""
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "BlendSurf"
+        self._supports_coarse_preview = True
         self._start_edit(edit_obj,
                           "Blend surface" if edit_obj is None else "Edit BlendSurf",
                           lambda: parametric.make_surface("BlendSurf", self.doc))
@@ -1661,9 +1746,11 @@ class BlendSurfPanel(_EditPanelBase):
         self.form.setWindowTitle("Railform – Blend surface")
         lay = QtWidgets.QVBoxLayout(self.form)
         lay.addWidget(QtWidgets.QLabel("Select two surfaces, then assign:"))
+        self._slot_labels = {}
         for slot_name in ("FaceA", "FaceB"):
             r = QtWidgets.QHBoxLayout()
             lbl = QtWidgets.QLabel(slot_name + ": " + self._name(slot_name))
+            self._slot_labels[slot_name] = lbl
             b = QtWidgets.QPushButton("Set source from selection")
             b.clicked.connect(
                 lambda c=False, s=slot_name, l=lbl: self._assign(s, l))
@@ -1671,6 +1758,14 @@ class BlendSurfPanel(_EditPanelBase):
             r.addStretch(1)
             r.addWidget(b)
             lay.addLayout(r)
+        # Live-selection default: viewport picks fill the first empty
+        # slot until the user clicks a specific slot button.
+        if not getattr(self.obj, "FaceA", None):
+            self._live_selection_target = lambda: self._assign(
+                "FaceA", self._slot_labels["FaceA"])
+        elif not getattr(self.obj, "FaceB", None):
+            self._live_selection_target = lambda: self._assign(
+                "FaceB", self._slot_labels["FaceB"])
 
         self.cont = QtWidgets.QComboBox()
         self.cont.addItems(["G0", "G1", "G2", "G3"])
@@ -1680,7 +1775,9 @@ class BlendSurfPanel(_EditPanelBase):
             lambda v: self._set("Continuity", v))
 
         # Advanced controls for BlendSurf (collapsible)
-        self.adv_blend = _CollapsibleGroup("Advanced: samples / scale", collapsed=True)
+        self.adv_blend = _CollapsibleGroup(
+            "Advanced: samples / scale", collapsed=True,
+            pref_key="BlendSurf/Advanced")
         self.adv_blend.content_layout.addWidget(QtWidgets.QLabel("Samples"))
         self.samples = QtWidgets.QSpinBox()
         self.samples.setRange(4, 200)
@@ -1731,8 +1828,18 @@ class BlendSurfPanel(_EditPanelBase):
         # workbench, that left no way to batch Samples/Scale changes.
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self._wire_live_checkbox(self.live)
+        self._wire_live_checkbox(self.live, "BlendSurf")
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        self._register_binding("Continuity", lambda v, w=self.cont: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)))
+        self._register_binding("Samples", lambda v, w=self.samples: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
+        self._register_binding("Scale", lambda v, w=self.scale: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
         if self.creating:
             self._prefill()
@@ -1754,6 +1861,7 @@ class BlendSurfPanel(_EditPanelBase):
             setattr(self.obj, slot, sel[0])
             lbl.setText(slot + ": " + self._name(slot))
             self.recompute()
+            self._advance_slot_target()
 
     def _prefill(self):
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()
@@ -1866,6 +1974,12 @@ class TrimSoSPanel(object):
         self.status = _status_label("")
         lay.addWidget(self.status)
 
+        apply_btn = QtWidgets.QPushButton("Apply (keep panel open)")
+        apply_btn.setToolTip("Create the result and keep the face slot, "
+                             "ready for the next curve (NX-style Apply)")
+        apply_btn.clicked.connect(lambda _c=False: self.accept(keep_open=True))
+        lay.addWidget(apply_btn)
+
         # Best-effort prefill from whatever is already selected, silently
         # (no "select a face" scolding before the user has done anything).
         self._pick_face(quiet=True)
@@ -1955,7 +2069,11 @@ class TrimSoSPanel(object):
     def getStandardButtons(self):
         return _std_buttons()
 
-    def accept(self):
+    def accept(self, keep_open=False):
+        with _BusyCursor():
+            return self._accept_impl(keep_open=keep_open)
+
+    def _accept_impl(self, keep_open=False):
         import FreeCAD
         import Part
         from rfstudio import core
@@ -1995,6 +2113,15 @@ class TrimSoSPanel(object):
                 pass
             _panel_error(self, "Could not add result: %s" % exc)
             return False
+        if keep_open:
+            # NX-style Apply: result committed above; keep the face slot
+            # and clear the curve slot for the next operation.
+            self._edges = []
+            self._edges_src = ""
+            self._refresh_labels()
+            self.status.setText(
+                "Applied -- face kept; pick the next curve(s).")
+            return True
         self._close()
         return True
 
@@ -2141,8 +2268,13 @@ class PolylineFilletPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self.live.stateChanged.connect(self.recompute)
+        self._wire_live_checkbox(self.live, "PolylineFillet")
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
+        if "Radius" in self.obj.PropertiesList:
+            self._register_binding("Radius", lambda v, w=self.rad: (
+                w.blockSignals(True), w.setValue(float(v)),
+                w.blockSignals(False)) if v is not None else None)
 
         self.recompute()
 
@@ -2325,8 +2457,9 @@ class JoinCurvePanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
-        self.live.stateChanged.connect(self.recompute)
+        self._wire_live_checkbox(self.live, "JoinCurve")
         lay.addWidget(self.live)
+        self._add_apply_button(lay)
 
         self.recompute()
 
@@ -2381,6 +2514,8 @@ class BlendSurfClosedPanel(_EditPanelBase):
     BlendSurfPanel's UI shape so the two stay learnable as a pair."""
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "BlendSurfClosed"
+        self._supports_coarse_preview = True
         self._start_edit(edit_obj,
                           "Create BlendSurfClosed" if edit_obj is None else
                           "Edit BlendSurfClosed",
@@ -2444,8 +2579,18 @@ class BlendSurfClosedPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live, "BlendSurfClosed")
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._register_binding("Continuity", lambda v, w=self.cont: (
+            w.blockSignals(True), w.setCurrentText(str(v)),
+            w.blockSignals(False)))
+        self._register_binding("Scale", lambda v, w=self.scale: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
+        self._register_binding("Samples", lambda v, w=self.samples: (
+            w.blockSignals(True), w.setValue(int(v)),
+            w.blockSignals(False)) if v is not None else None)
 
         if self.creating:
             self._prefill()
@@ -2534,6 +2679,7 @@ class TrimByIntersectionPanel(_EditPanelBase):
     rebuild to inspect via .Shape)."""
 
     def __init__(self, edit_obj=None):
+        self._pref_namespace = "TrimByIntersection"
         self._start_edit(edit_obj,
                           "Create TrimByIntersection" if edit_obj is None else
                           "Edit TrimByIntersection",
@@ -2547,9 +2693,11 @@ class TrimByIntersectionPanel(_EditPanelBase):
             "Select two faces; the operation intersects them and trims "
             "each to the side of the intersection containing the other "
             "face:"))
+        self._slot_labels = {}
         for slot_name in ("FaceA", "FaceB"):
             r = QtWidgets.QHBoxLayout()
             lbl = QtWidgets.QLabel(slot_name + ": " + self._name(slot_name))
+            self._slot_labels[slot_name] = lbl
             b = QtWidgets.QPushButton("Set source from selection")
             b.clicked.connect(
                 lambda c=False, s=slot_name, l=lbl: self._assign(s, l))
@@ -2557,6 +2705,12 @@ class TrimByIntersectionPanel(_EditPanelBase):
             r.addStretch(1)
             r.addWidget(b)
             lay.addLayout(r)
+        if not getattr(self.obj, "FaceA", None):
+            self._live_selection_target = lambda: self._assign(
+                "FaceA", self._slot_labels["FaceA"])
+        elif not getattr(self.obj, "FaceB", None):
+            self._live_selection_target = lambda: self._assign(
+                "FaceB", self._slot_labels["FaceB"])
 
         t_row = QtWidgets.QHBoxLayout()
         t_row.addWidget(QtWidgets.QLabel("Intersection tolerance"))
@@ -2578,8 +2732,12 @@ class TrimByIntersectionPanel(_EditPanelBase):
 
         self.live = QtWidgets.QCheckBox("Live preview")
         self.live.setChecked(True)
+        self._wire_live_checkbox(self.live, "TrimByIntersection")
         lay.addWidget(self.live)
-        self.live.stateChanged.connect(self.recompute)
+        self._add_apply_button(lay)
+        self._register_binding("Tolerance", lambda v, w=self.tol: (
+            w.blockSignals(True), w.setValue(float(v)),
+            w.blockSignals(False)) if v is not None else None)
 
         if self.creating:
             self._prefill()
@@ -2600,6 +2758,7 @@ class TrimByIntersectionPanel(_EditPanelBase):
             setattr(self.obj, slot, sel[0])
             lbl.setText(slot + ": " + self._name(slot))
             self.recompute()
+            self._advance_slot_target()
 
     def _prefill(self):
         sel = [s.Object for s in FreeCADGui.Selection.getSelectionEx()

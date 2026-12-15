@@ -1289,6 +1289,11 @@ class Sketch3DPanel(object):
         self.dim_preview_btn.setCheckable(True)
         self.dim_preview_btn.toggled.connect(self._toggle_dim_preview)
         preview_row.addWidget(self.dim_preview_btn)
+        apply_btn = QtWidgets.QPushButton("Apply (keep panel open)")
+        apply_btn.setToolTip("Create/update the sketch object and keep "
+                             "editing (loop features run on OK)")
+        apply_btn.clicked.connect(self._apply_keep_open_sketch)
+        preview_row.addWidget(apply_btn)
         lay.addLayout(preview_row)
 
         self._ready = True
@@ -1299,6 +1304,7 @@ class Sketch3DPanel(object):
         # Sync legacy _variables dict with EquationManager for backward compat
         self._variables = self._eq_manager.get_all_variables()
         self._update_status()
+        self._update_occ_preview()
 
     # --- named variables (EquationManager-backed) --------------------- #
     def _add_var(self):
@@ -1740,6 +1746,7 @@ class Sketch3DPanel(object):
                 self._build_dim_preview()
         except Exception:
             pass
+        self._update_occ_preview()
 
     def _refresh_dim_tooltips(self):
         """Keep list-item tooltips live (measured values go stale after
@@ -4050,6 +4057,167 @@ class Sketch3DPanel(object):
     def getStandardButtons(self):
         return _std_buttons()
 
+    # ---- live OCC preview (was: Coin polyline only until OK) --------- #
+    def _update_occ_preview(self):
+        """Refresh the debounced OCC wire preview from current rows
+        (constraint-solved when constraints exist), so segment types,
+        bulges and solves are visible WHILE editing -- previously the
+        real spline/arc/solve result appeared only on OK. The preview
+        is a transient Part::Feature removed on accept/reject."""
+        try:
+            pts = self._points()
+            if len(pts) < 2:
+                self._remove_preview_obj()
+                return
+            vecs = []
+            for p in pts:
+                try:
+                    vecs.append(FreeCAD.Vector(p.x, p.y, p.z))
+                except AttributeError:
+                    vecs.append(FreeCAD.Vector(p[0], p[1], p[2]))
+            if getattr(self, "_constraints", None):
+                try:
+                    from rfstudio import core as _core
+                    cons = panel_logic.resolve_constraint_expressions(
+                        self._constraints,
+                        getattr(self, "_variables", {}) or {},
+                        [(v.x, v.y, v.z) for v in vecs])
+                    pinned = {c[1] for c in cons if c[0] == "fix"}
+                    vecs = _core.solve_point_constraints(
+                        vecs, cons, pinned=pinned)
+                except Exception:
+                    pass
+            from rfstudio import core
+            types = [r.seg_type() for r in self._rows[:-1]]
+            bulges = [r.bulge.value() for r in self._rows[:-1]]
+            wire = core.sketch3d_wire(vecs, types, bulges)
+            doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
+            obj = getattr(self, "_preview_obj", None)
+            if obj is None or obj.Document is not doc \
+                    or obj.Name not in [o.Name for o in doc.Objects]:
+                obj = doc.addObject("Part::Feature", "Sketch3DPreview")
+                self._preview_obj = obj
+                try:
+                    vobj = obj.ViewObject
+                    if vobj is not None:
+                        vobj.LineColor = (0.37, 0.69, 1.0)
+                        vobj.LineWidth = 2.0
+                except Exception:
+                    pass
+            obj.Shape = wire
+        except Exception:
+            pass
+
+    def _remove_preview_obj(self):
+        obj = getattr(self, "_preview_obj", None)
+        if obj is not None:
+            try:
+                obj.Document.removeObject(obj.Name)
+            except Exception:
+                pass
+            self._preview_obj = None
+
+    def _apply_keep_open_sketch(self, *_args):
+        """NX-style Apply: create/update the parametric sketch object
+        from current rows and KEEP EDITING (loop features still run
+        on final OK). Repeated Applies update the same object."""
+        pts = self._points()
+        kind = self.kind.currentText()
+        ok, msg = panel_logic.sketch3d_readiness(kind, len(pts))
+        if not ok:
+            _panel_error(self, "Railform 3D sketch: " + msg)
+            return False
+        try:
+            obj, _doc, _t, _b, _m, _p = self._build_sketch_object(
+                existing=getattr(self, "_applied_obj", None))
+            self._applied_obj = obj
+            self.status.setText(
+                "Applied '%s' -- keep editing; OK finishes (loop "
+                "features run on OK)." % obj.Label)
+            return True
+        except Exception as exc:
+            _panel_error(self, "Railform 3D sketch: apply failed (%s)" % exc)
+            return False
+
+    def _build_sketch_object(self, existing=None):
+        """Create (or update `existing`) the parametric sketch object
+        from the current rows. Shared by accept() (final build, loop
+        features included by the caller) and Apply (keep-open: the
+        object is created/updated in place and editing continues).
+        Returns (obj, doc, types, bulges, mixed, proj_refs)."""
+        pts = self._points()
+        kind = self.kind.currentText()
+        from rfstudio import parametric
+        from FreeCAD import Vector
+        doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
+        types = [r.seg_type() for r in self._rows[:-1]]
+        bulges = [r.bulge.value() for r in self._rows[:-1]]
+        mixed = any(t != "Spline" for t in types)
+        # Constraints OR mixed entities OR associative projections
+        # need the unified parametric object (Sketch3DFP) -- the
+        # classic per-curve objects from parametric.make_curve have
+        # no constraint/mixed-entity/projected-ref home.
+        proj_refs = (list(getattr(self, "_proj_refs", [])) +
+                     [""] * len(pts))[:len(pts)]
+        needs_unified = bool(mixed or self._constraints or any(proj_refs))
+        if existing is not None and needs_unified != hasattr(existing, "Constraints"):
+            try:
+                doc.removeObject(existing.Name)
+            except Exception:
+                pass
+            existing = None
+        if needs_unified:
+            if existing is not None:
+                obj = existing
+            else:
+                obj = make_sketch3d_obj("Mixed" if mixed else kind, doc=doc)
+            obj.Points = [Vector(*p) for p in pts]
+            if mixed:
+                obj.SegmentTypes = types
+                obj.Bulges = [repr(b) for b in bulges]
+            obj.Constraints = _serialize_constraints(self._constraints)
+            # Variables: use EquationManager serialization for full state
+            obj.Variables = _serialize_variables(self._variables)
+            # EquationManager full state (issues.md #10 / #15)
+            eq_data = panel_logic.serialize_equation_manager(self._eq_manager)
+            if not hasattr(obj, "EqManagerState"):
+                obj.addProperty("App::PropertyString", "EqManagerState",
+                                "Sketch3D", "Equation manager state (JSON)")
+            import json
+            obj.EqManagerState = json.dumps(eq_data)
+            # Issue #14: associative projection payload -- per-point
+            # refs (already row-aligned via the panel's upkeep) +
+            # link dependencies + the projection plane captured now.
+            obj.ProjectedRefs = proj_refs
+            obj.ExternalSources = _resolve_sources(doc, proj_refs)
+            # Add constraint sources (tangent_to_face faces) to ExternalSources
+            if getattr(self, "_constraint_sources", []):
+                for src in self._constraint_sources:
+                    if src not in obj.ExternalSources:
+                        obj.ExternalSources.append(src)
+            if getattr(self, "_proj_plane", None) is not None:
+                o, n = self._proj_plane
+                obj.PlaneOrigin = Vector(*o)
+                obj.PlaneNormal = Vector(*n)
+            # Issue #11: per-point planes, row-aligned with Points
+            # (each row's Pi combo indexes the _plane_data registry)
+            obj.PointPlanes = self._serialize_point_planes()
+        else:
+            # Simple unconstrained curve -> classic per-curve object.
+            # (This branch was lost in the 9b2d671 tech-debt pass,
+            # which left `obj` unbound here: NameError -> "create
+            # failed" and no curve ever created.)
+            obj = existing if existing is not None else \
+                parametric.make_curve(kind, doc=doc)
+            obj.Points = [Vector(*p) for p in pts]
+            try:
+                obj.PointPlanes = self._serialize_point_planes()
+            except AttributeError:
+                pass   # classic objects may not declare PointPlanes
+        self._handoff_obj = obj
+        obj.recompute()  # only the new object; not the whole document
+        return obj, doc, types, bulges, mixed, proj_refs
+
     def accept(self):
         self._stop_diag_timer()
         pts = self._points()
@@ -4072,64 +4240,11 @@ class Sketch3DPanel(object):
                 except Exception:
                     pass
                 self._section_plane = None
-            from rfstudio import parametric
+            self._remove_preview_obj()
+            obj, doc, types, bulges, mixed, proj_refs = self._build_sketch_object(
+                existing=getattr(self, "_applied_obj", None))
+            self._applied_obj = None
             from FreeCAD import Vector
-            doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
-            types = [r.seg_type() for r in self._rows[:-1]]
-            bulges = [r.bulge.value() for r in self._rows[:-1]]
-            mixed = any(t != "Spline" for t in types)
-            # Constraints OR mixed entities OR associative projections
-            # need the unified parametric object (Sketch3DFP) -- the
-            # classic per-curve objects from parametric.make_curve have
-            # no constraint/mixed-entity/projected-ref home.
-            proj_refs = (list(getattr(self, "_proj_refs", [])) +
-                         [""] * len(pts))[:len(pts)]
-            if mixed or self._constraints or any(proj_refs):
-                obj = make_sketch3d_obj("Mixed" if mixed else kind, doc=doc)
-                obj.Points = [Vector(*p) for p in pts]
-                if mixed:
-                    obj.SegmentTypes = types
-                    obj.Bulges = [repr(b) for b in bulges]
-                obj.Constraints = _serialize_constraints(self._constraints)
-                # Variables: use EquationManager serialization for full state
-                obj.Variables = _serialize_variables(self._variables)
-                # EquationManager full state (issues.md #10 / #15)
-                eq_data = panel_logic.serialize_equation_manager(self._eq_manager)
-                if not hasattr(obj, "EqManagerState"):
-                    obj.addProperty("App::PropertyString", "EqManagerState",
-                                    "Sketch3D", "Equation manager state (JSON)")
-                import json
-                obj.EqManagerState = json.dumps(eq_data)
-                # Issue #14: associative projection payload -- per-point
-                # refs (already row-aligned via the panel's upkeep) +
-                # link dependencies + the projection plane captured now.
-                obj.ProjectedRefs = proj_refs
-                obj.ExternalSources = _resolve_sources(doc, proj_refs)
-                # Add constraint sources (tangent_to_face faces) to ExternalSources
-                if getattr(self, "_constraint_sources", []):
-                    for src in self._constraint_sources:
-                        if src not in obj.ExternalSources:
-                            obj.ExternalSources.append(src)
-                if getattr(self, "_proj_plane", None) is not None:
-                    o, n = self._proj_plane
-                    obj.PlaneOrigin = Vector(*o)
-                    obj.PlaneNormal = Vector(*n)
-                # Issue #11: per-point planes, row-aligned with Points
-                # (each row's Pi combo indexes the _plane_data registry)
-                obj.PointPlanes = self._serialize_point_planes()
-            else:
-                # Simple unconstrained curve -> classic per-curve object.
-                # (This branch was lost in the 9b2d671 tech-debt pass,
-                # which left `obj` unbound here: NameError -> "create
-                # failed" and no curve ever created.)
-                obj = parametric.make_curve(kind, doc=doc)
-                obj.Points = [Vector(*p) for p in pts]
-                try:
-                    obj.PointPlanes = self._serialize_point_planes()
-                except AttributeError:
-                    pass   # classic objects may not declare PointPlanes
-            self._handoff_obj = obj
-            obj.recompute()  # only the new object; not the whole document
             # Contour recognition: detect ALL closed loops and offer actions for each
             # (SW's multi-region sketch support)
             from rfstudio import core
@@ -4194,6 +4309,7 @@ class Sketch3DPanel(object):
     
     def reject(self):
         self._stop_diag_timer()
+        self._remove_preview_obj()
         try:
             self._stop_placing()
             self._stop_drag_edit()

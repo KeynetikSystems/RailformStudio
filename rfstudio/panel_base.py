@@ -534,6 +534,18 @@ class _RecomputeGuard(object):
         cb.toggled.connect(_on_checked)
         return cb
 
+    def _advance_slot_target(self, slots=("FaceA", "FaceB")):
+        """After a successful slot assign, point the live-selection
+        target at the next still-empty slot (so successive viewport
+        picks fill A, then B, like SW selection boxes)."""
+        labels = getattr(self, "_slot_labels", {}) or {}
+        for s in slots:
+            if not getattr(self.obj, s, None) and s in labels:
+                self._live_selection_target = (
+                    lambda s=s, l=labels[s]: self._assign(s, l))
+                return
+        self._live_selection_target = None
+
     # ---- external-change sync (property editor / tree edits) --------- #
     def _register_binding(self, prop, sync_fn):
         """Register a widget sync: sync_fn(obj_value) sets the widget
@@ -812,6 +824,11 @@ class _EditPanelBase(_RecomputeGuard):
         self.obj = edit_obj if edit_obj is not None else factory()
         if self.creating and self.obj is not None:
             self._apply_saved_panel_prefs()
+        # Live selection + external-change watchers for the whole edit
+        # session (detached in _close). Previously these attached only
+        # lazily via _CurveGroup/slot clicks, so slot panels that never
+        # got a click never synced external property edits.
+        _start_selection_watch(self)
 
     def _apply_saved_panel_prefs(self):
         """Restore last-used numeric values (creating panels only --

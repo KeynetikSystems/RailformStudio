@@ -63,6 +63,46 @@ fresh `Unreleased` section above it.
   poles are fixed. Close-only `getStandardButtons` no longer raises
   `TypeError` on PySide6 flag enums.
 
+### Fixed (panel lag, part 2: coarse preview, live Sketch3D preview, sync/prefs/Apply)
+- **Cheap coarse preview while dragging:** debounced widget bursts now
+  build a coarse-sampled preview ~60 ms in (FP `execute()` honors a
+  Proxy `_preview` flag that caps Samples/RailSamples/ProfileSamples --
+  measured BlendSurf build 617 ms -> 253 ms, Gordon capped at 6
+  intersection samples), replaced by the exact build when the burst
+  settles. Status readouts never measure the coarse shape.
+- **Sketch3D shows real OCC geometry while editing** (previously only a
+  Coin polyline until OK): a debounced live wire preview (constraint-
+  solved when constraints exist, honoring segment types/bulges) on a
+  transient `Sketch3DPreview` object, removed on accept/reject.
+- **CurvePanel `_fill_table` is incremental:** same-count refreshes
+  update spin values in place and appends build only the new tail rows
+  (was: recreate every row widget on every refresh, O(N^2) while
+  placing points). Snap candidates/shapes are no longer recollected on
+  every placed point (they exclude the panel's own object, so the
+  recollect never added anything) -- a name-stamp cache
+  (`_ensure_snap_cache`) refreshes them only when document membership
+  changes.
+- **External-change sync:** a document observer refreshes panel widgets
+  and `_CurveGroup` lists when the object is edited via the property
+  editor/tree while a panel is open (previously stale widgets would
+  overwrite the external edit). CurvePanel also refreshes its table.
+  Slot panels now fill from live viewport picks from panel-open: the
+  first empty slot is the target, advancing to the next empty slot
+  after each pick (A, then B).
+- **Panel preferences persist** (`FreeCAD.ParamGet`, BaseApp/RailformStudio/
+  Panels): Live-preview state per panel, collapsible-group state, and
+  last-used numeric values (creating panels only -- edits always show
+  the object's own values).
+- **NX-style Apply** on the parametric panels: commits the current
+  transaction segment and keeps the panel open (Cancel afterwards only
+  undoes post-Apply changes). Sketch3D's Apply creates/updates one
+  sketch object in place (loop features still run on final OK);
+  TrimSoS Apply keeps the face slot for the next curve.
+- **LawCurve panel wired up:** `LawCurvePanel` + `LawCurveFP` +
+  `RFS_LawCurve` command -- the graph widget existed for years with no
+  panel, object, or command. Stations persist as `LawPoints` and draw
+  as a polyline for variable-radius fillet consumers.
+
 ### Added (recompute outcome reporting: a failed feature is now visible)
 - Every feature (`Loft`, `Gordon`, `Coons`, `Sweep`, `SweepN`, `Fill`,
   `Match`, `Offset`, `Thicken`, `Shell`, `ExtendSurf`, `BlendSurf`,
