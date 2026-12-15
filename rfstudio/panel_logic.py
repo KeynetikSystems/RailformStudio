@@ -1170,6 +1170,44 @@ class _Point3(object):
         self.x, self.y, self.z = x, y, z
 
 
+def _local_constraint_point_indices(c):
+    """Pure-python mirror of core.constraints._constraint_point_indices.
+
+    Used only when the core module cannot be imported (stock interpreter,
+    no FreeCAD/Part): the extraction is pure tuple bookkeeping, so the
+    fallback must still report which points each constraint touches.
+    Keep this table in sync with the core version; the core one is
+    preferred whenever it is importable."""
+    kind = c[0]
+    if kind == "distance":
+        return (c[1], c[2])
+    if kind in ("horizontal", "vertical"):
+        return (c[1],)
+    if kind == "angle":
+        return (c[1], c[2], c[3])
+    if kind == "coincide":
+        return (c[1], c[2])
+    if kind == "on_curve":
+        return (c[1],)
+    if kind == "equal":
+        return (c[1], c[2], c[3], c[4])
+    if kind == "fix":
+        return (c[1],)
+    if kind == "tangent_to_face":
+        return (c[1], c[2])
+    if kind in ("tangent", "symmetric"):
+        return (c[1], c[2], c[3])
+    if kind == "concentric":
+        return (c[1], c[2])
+    if kind == "mirror":
+        return (c[1], c[2])
+    if kind == "g2":
+        return (c[1], c[2], c[3])
+    if kind == "g3":
+        return (c[1], c[2], c[3], c[4])
+    return ()
+
+
 def point_involved_constraints(pts, constraints, indices_fn=None):
     """Map point index -> list of constraint indices that reference it.
     Pure dict[int, list[int]]; the panel uses this to list, for a clicked
@@ -1182,8 +1220,13 @@ def point_involved_constraints(pts, constraints, indices_fn=None):
             from rfstudio.core.constraints import \
                 _constraint_point_indices as _cpi
         except Exception:
-            return {}
-        indices_fn = _cpi
+            # No FreeCAD/Part (stock interpreter): fall back to the
+            # local mirror instead of reporting no constraints anywhere
+            # (that silently zeroed every point's DOF rank headlessly;
+            # surfaced once test_panel_logic started exiting nonzero).
+            indices_fn = _local_constraint_point_indices
+        else:
+            indices_fn = _cpi
     out = {}
     for ci, c in enumerate(constraints):
         for pi in indices_fn(c):
