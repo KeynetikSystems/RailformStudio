@@ -1,23 +1,17 @@
 # -*- coding: utf-8 -*-
 """3D sketch authoring panel (RFS_Sketch3D).
 
-The existing draw tools place points on the *view plane*, so every curve
-they make is planar in whatever plane the camera happened to be in when
-you clicked. This panel adds true 3D authoring: points can be placed
-freely in three dimensions via
-  * a construction plane parallel to the view, steppable out of plane
-    with an offset spinbox (the ship-design "frame lines" workflow), and
-  * snap-to onto arbitrary existing 3D geometry, and
-  * direct X/Y/Z table entry per point, or live drag-to-edit in the
-    viewport ("Drag points" toggle).
+Places points freely in 3D, rather than on the view plane, via
+  * a construction plane parallel to the view, steppable out of plane with an
+    offset spinbox,
+  * snap-to onto existing 3D geometry, and
+  * X/Y/Z table entry per point, or live drag in the viewport ("Drag points").
 
-Viewport shortcuts (viewport must have keyboard focus): X/Y/Z toggles
-the axis lock, Tab cycles the plane family, Esc drops the active drag.
+Viewport shortcuts (viewport needs keyboard focus): X/Y/Z toggle the axis
+lock, Tab cycles the plane family, Esc drops the active drag.
 
-GUI-only wiring -> the pure decision logic lives in
-rfstudio.panel_logic (construction_plane / ray_plane_intersect /
-sketch3d_readiness / points_are_planar), covered headlessly by
-test_panel_logic.py.
+GUI-only. The decision logic lives in rfstudio.panel_logic (construction_plane,
+ray_plane_intersect, sketch3d_readiness, points_are_planar).
 """
 
 import FreeCAD

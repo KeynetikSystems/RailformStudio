@@ -1,18 +1,14 @@
 # -*- coding: utf-8 -*-
 """Engine dependency detection + lazy registration.
 
-Railform Studio is NATIVE-FIRST: every curated action ships its own OCCT
-implementation in rfstudio.core, so the workbench is fully self-contained.
-The optional Curves workbench is kept only as a FALLBACK engine for a
-handful of actions whose native path may still refuse an awkward selection
-(see engines.NATIVE_OVERRIDES). Silk was removed entirely -- every Silk
-action has a native replacement.
+Railform Studio is native-first: every curated action has an OCCT
+implementation in rfstudio.core. The optional Curves workbench is only a
+fallback engine for a few actions whose native path may refuse an awkward
+selection (see engines.NATIVE_OVERRIDES).
 
-So at startup we (a) detect whether that optional engine is installed, and
-(b) provide a way to force its commands to register, because FreeCAD only
-runs a workbench's Initialize() (which calls addCommand) the first time
-that workbench is activated -- so a freshly-started session won't have
-Curves' command ids registered until the user visits it once.
+At startup we (a) detect whether Curves is installed, and (b) can force its
+commands to register, since FreeCAD only runs a workbench's Initialize() the
+first time it is activated.
 """
 
 import os

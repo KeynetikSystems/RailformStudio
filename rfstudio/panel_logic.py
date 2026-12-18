@@ -1,23 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Pure decision-logic extracted from the GUI task panels: readiness
-diagnostics, status messages, and small geometric helpers that touch
-neither FreeCADGui nor PySide.
+"""Pure decision logic extracted from the GUI task panels: readiness
+diagnostics, status messages, and small geometric helpers.
 
-Why this file exists: Silk/Curves import FreeCAD.Gui at module load, so
-nothing that imports them (which includes every rfstudio.panel_* module,
-transitively via FreeCADGui itself) can run under `freecadcmd` -- the
-whole GUI layer has been manual-smoke-test-only. But the actual DECISION
-logic inside these panels (is this input set valid? what should the
-status line say? which direction should the draft pull default to?) is
-plain data-in/data-out logic with no widget dependency. Splitting it out
-here means it's covered by test_panel_logic.py under freecadcmd, the
-same headless safety net core.py already has -- not full GUI automation
-(impossible given the Gui-at-import constraint above), but real coverage
-of the part most likely to silently regress: what a panel decides to
-tell the user.
-
-Callers (rfstudio.panel_surface, rfstudio.panel_qa) hold the widgets and
-FreeCAD document objects; this module only ever sees plain values.
+Touches neither FreeCADGui nor PySide, so it runs under freecadcmd and is
+covered by test_panel_logic.py. Callers (rfstudio.panel_surface,
+rfstudio.panel_qa) own the widgets and document objects; this module only
+sees plain values.
 """
 
 

@@ -1,22 +1,13 @@
 # -*- coding: utf-8 -*-
 """Transient + live messages on FreeCAD's main-window status bar.
 
-Two jobs, both so feedback reaches a user who (like most) keeps the Report
-view closed:
-
-  * flash(text)        -- a timed notice that a click did something (or
-                          failed). Replaces a lone Console.PrintError that
-                          leaves a toolbar button looking like it did
-                          nothing.
-  * show(text)/clear() -- a persistent line used for a live drag readout
-                          (delta / distance), updated every move and cleared
+  * flash(text)        -- a timed notice that a click did something or failed.
+  * show(text)/clear() -- a persistent line for a live drag readout, cleared
                           when the drag ends.
 
-Everything is best-effort and never raises: no main window (headless /
-early startup) falls back to the Console for flash() and is a silent no-op
-for the live line. FreeCADGui is imported lazily inside _bar() so this
-module imports cleanly headless (there is no main window to talk to there
-anyway).
+Best-effort, never raises: with no main window (headless / early startup)
+flash() falls back to the Console and the live line is a no-op. FreeCADGui is
+imported lazily inside _bar().
 """
 
 import FreeCAD

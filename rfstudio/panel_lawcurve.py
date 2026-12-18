@@ -1,40 +1,24 @@
 # -*- coding: utf-8 -*-
-"""A small, self-contained "law curve" graph editor widget.
+"""Law-curve graph editor widget: parameter along the edge on X, radius on Y.
 
-Plasticity (and most serious CAD packages -- Rhino's `_EditPointsOn` radius
-graph, Fusion 360's variable-radius handles, etc.) let you shape a
-variable-radius fillet by dragging POINTS ON A 2D GRAPH: parameter along the
-edge on X, radius on Y. This widget is that graph, built as a plain
-QWidget + paintEvent/mouse-event pair (no QGraphicsView/QGraphicsScene --
-consistent with this codebase's existing preference for direct
-addEventCallback-style interaction over heavier Qt machinery, see
-editmode.py's own module docstring on why draggers were avoided there).
-
-HONESTY ABOUT WHAT THIS DRAWS: core.variable_fillet_solid / core.
-multi_rail_fillet both interpolate stations PIECEWISE-LINEARLY (FreeCAD's
-Part.Shape.makeFillet binding has no smoothed/spline radius law -- see
-core.py's docstrings for both functions). This widget draws the exact same
-straight-segment polyline between stations, not a smoothed curve, so what
-you see here is what you get geometrically -- it does not oversell a
-continuity the underlying OCCT call doesn't provide.
+A plain QWidget (paintEvent + mouse events, no QGraphicsView). It draws a
+straight-segment polyline between stations, not a smoothed curve, because
+core.variable_fillet_solid / multi_rail_fillet interpolate stations
+piecewise-linearly (Part.Shape.makeFillet has no spline radius law).
 
 Usage:
-    from rfstudio.panel_lawcurve import LawCurveWidget
     graph = LawCurveWidget(y_label="Radius", y_min=0.1, y_max=10.0)
     graph.set_points([(0.0, 1.0), (0.5, 3.0), (1.0, 1.0)])
-    graph.on_change = lambda pts: ...   # called (list of (t, value)) on any edit
+    graph.on_change = lambda pts: ...   # list of (t, value), on any edit
     layout.addWidget(graph)
 
 Interaction:
     * Left-click empty plot area  -> add a station there
     * Left-drag a station         -> move it (clamped to [0,1] x [y_min,y_max])
-    * Right-click a station       -> delete it (station count never drops below 2)
-    * Hover                       -> highlights the nearest station and shows
-                                     its (t, value) readout
+    * Right-click a station       -> delete it (never fewer than 2)
+    * Hover                       -> highlight nearest station, show (t, value)
 
-GUI-only (QWidget); no FreeCAD dependency, so this module could in principle
-be exercised by test_gui_imports.py's mocked-Qt import check like every
-other rfstudio.panel_* module.
+GUI-only (QWidget); no FreeCAD dependency.
 """
 
 import FreeCAD

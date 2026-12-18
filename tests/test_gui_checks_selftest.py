@@ -12,9 +12,10 @@ import os
 import sys
 import tempfile
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "rfstudio"))
+sys.path.insert(0, HERE)
 
 import test_gui_imports as t  # noqa: E402  (runs its own runner on import)
 

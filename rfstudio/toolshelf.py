@@ -1,20 +1,14 @@
 # -*- coding: utf-8 -*-
 """Left-docked tool shelf (Blender 'T panel' style).
 
-A persistent QDockWidget on the left of FreeCAD's main window, holding the
-curated commands as labelled tool buttons grouped into sections (Draw first).
-Shown when the Railform Studio workbench activates, hidden when it deactivates.
+A QDockWidget on the left of FreeCAD's main window holding the curated
+commands as labelled buttons grouped into sections (Draw first). Shown when the
+workbench activates, hidden when it deactivates.
 
-Three usability features on top of the plain button grid:
-  * a filter box at the top that live-filters buttons by name/tooltip and
-    hides sections with no match;
-  * collapsible sections whose expanded/collapsed state is remembered per
-    user via FreeCAD's parameter store (so the shelf opens the way you left
-    it);
-  * buttons for a command whose only way to run is an engine that isn't
-    installed are greyed out, with a tooltip saying which engine and where
-    to get it -- instead of looking clickable and then erroring into the
-    Report view (see engines.missing_engine_for).
+  * a filter box live-filters buttons by name/tooltip and hides empty sections;
+  * sections collapse, with state remembered in FreeCAD's parameter store;
+  * buttons whose only engine isn't installed are greyed out with a tooltip
+    naming the engine (engines.missing_engine_for).
 
 GUI-only.
 """

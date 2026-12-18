@@ -1,28 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Tree-organization helpers.
+"""Tree-organization helpers (imports only FreeCAD, never Silk/Curves).
 
-Railform Studio object trees get unwieldy fast on a real job (tens of
-curves/surfaces): every created object used to land as a flat sibling at
-the document root, with no distinction between "raw input curve" and
-"finished surface", and QA tools generated a fresh throwaway object every
-time they were re-run. This module is the fix -- a small, Gui-light
-layer (imports only FreeCAD, never Silk/Curves) used by parametric.py,
-engines.py, and panel_import.py to:
-
+Used by parametric.py, engines.py and panel_import.py to:
   * file every created object into a category group
     (App::DocumentObjectGroup) instead of the document root,
-  * hide/show a surface's consumed input curves as a single toggle
-    (ShowInputs property, flipped from the panel), and
-  * let QA snapshot commands (curvature comb, zebra, reflection lines,
-    draft analysis) update an existing object in place instead of
-    spawning a new one on every re-run.
+  * hide/show a surface's consumed input curves as one toggle (ShowInputs,
+    flipped from the panel), and
+  * let QA snapshot commands (curvature comb, zebra, reflection lines, draft
+    analysis) update an existing object in place instead of spawning a new
+    one on every re-run.
 
-Deliberately simple: one flat group per category, not a full per-body-
-panel hierarchy -- the user is expected to drag objects into their own
-sub-groups for real project structure (FreeCAD groups nest inside
-groups). This only solves "everything is an undifferentiated pile at
-the root", not project-specific organization, which only the user can
-know.
+One flat group per category; project-specific sub-groups are left to the user.
 """
 
 import FreeCAD

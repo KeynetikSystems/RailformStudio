@@ -1,15 +1,10 @@
 # -*- coding: utf-8 -*-
 """Engine adapter layer (GUI side).
 
-Thin wrappers that optionally drive the Curves workbench command as a
-FALLBACK for actions whose native path can't handle a selection. This is
-where the remains of depend-and-wrap live: translate a curated Railform
-action into an existing engine command, ensuring that engine's commands
-are registered first.
-
-There is no Silk dependency any more: every Silk-backed action
-(CleanPatch44/66, ControlPoly4, StarPatch) has a native provider in this
-module and runs entirely from OCCT.
+Thin wrappers that optionally drive the Curves workbench command as a fallback
+for actions whose native path can't handle a selection: translate a curated
+Railform action into the engine command, registering the engine's commands
+first. Every other action has a native provider here and runs from OCCT alone.
 """
 
 from typing import Any, Callable, Literal, Optional

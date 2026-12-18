@@ -1,22 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Shared snap/pick utilities.
+"""Shared snap/pick utilities for editmode.py and taskpanels.py.
 
-Before this module existed, near-identical "collect candidate points from
-every other object in the document" and "screen-space nearest point" logic
-was hand-copied three times: editmode.PointEditor._snap_candidates,
-editmode.KnotEditor's picking helpers, and taskpanels.CurvePanel
-._collect_snap_cands. Three copies meant three places to fix the same bug.
-
-Split deliberately into two tiers:
-  * Gui-free pure functions (seg_dist, collect_snap_points) -- these only
-    touch Part/FreeCAD geometry, never the 3D view, so they are exercised
-    directly by the headless test suite (see test_core.py). This is the
-    same Gui-free-core discipline core.py uses, applied to the editor layer.
-  * Thin Gui wrappers (screen_project, nearest_snap, nearest_index) that
-    need a live View3DInventor and so can only run inside FreeCAD's Gui.
-
-Callers (editmode.py, taskpanels.py) should import this module rather than
-re-implementing any of the above.
+Two tiers:
+  * Gui-free (seg_dist, collect_snap_points): Part/FreeCAD geometry only.
+  * Gui wrappers (screen_project, nearest_snap, nearest_index): need a live
+    View3DInventor.
 """
 
 

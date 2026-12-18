@@ -1,22 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Which snap KINDS are currently enabled (vertex / edge / intersection).
+"""Which snap kinds are enabled (vertex / edge / intersection).
 
-A tiny persisted on/off flag per snap family, read by the editor snap
-collectors (editmode.PointEditor) so the user can mute a snap kind that is
-getting in the way -- the Draft-workbench "snap toolbar" idea, scoped to the
-three families Railform's ranked snapping actually distinguishes
-(snaputil.nearest_snap_ranked_kind):
+A persisted on/off flag per snap family, read by the editor snap collectors
+(editmode.PointEditor):
 
-    vertex        -- exact discrete points: shape vertices, control points,
-                     and B-spline knots (snaputil.collect_snap_points)
-    intersection  -- true curve-curve crossings (collect_intersection_points)
-    edge          -- perpendicular projection onto any point of a curve
+    vertex        -- shape vertices, control points, B-spline knots
+                     (snaputil.collect_snap_points)
+    intersection  -- curve-curve crossings (collect_intersection_points)
+    edge          -- perpendicular projection onto a curve
                      (nearest_exact_snap)
 
-Gui-free (only touches FreeCAD's parameter store), so it imports and runs
-headless -- the collectors that call it are exercised by test_core.py.
-State lives under Preferences/Mod/RailformStudio/Snapping; every kind
-defaults ON, matching the previous always-snap-everything behaviour.
+Gui-free (FreeCAD parameter store only). State lives under
+Preferences/Mod/RailformStudio/Snapping; every kind defaults ON.
 """
 
 import FreeCAD

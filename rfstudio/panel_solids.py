@@ -1,22 +1,13 @@
 # -*- coding: utf-8 -*-
 """Solid-modeling and interoperability task panels: booleans
-(Union/Subtract/Intersect), mesh/scan-to-NURBS reverse engineering, and
-hidden-line drafting export. None of these had ANY prior native or
-delegated path in rfstudio -- see rfstudio.engines' NATIVE_OVERRIDES
-additions and rfstudio.core's boolean_union/boolean_subtract/
-boolean_intersect, fit_surface_to_scan, hidden_line_projection, and
-export_svg_drawing for the underlying geometry (all headless-tested in
-test_core.py).
+(Union/Subtract/Intersect), mesh/scan-to-NURBS, and hidden-line drafting export.
 
-Split out as its own module (rather than folded into panel_surface.py)
-because these three commands don't share panel_surface's "link-list
-groups driven by parametric.GROUPS" shape: Boolean's Base is a single
-Link (not a LinkList), MeshToSurface has no link-list input at all, and
-HiddenLineExport needs a one-shot file-save action (Export SVG) that
-none of the existing _EditPanelBase panels need.
+Separate from panel_surface.py because these don't share its link-list shape:
+Boolean's Base is a single Link, MeshToSurface has no link-list input, and
+HiddenLineExport needs a one-shot file-save action.
 
-GUI-only. The geometry these panels drive lives in rfstudio.core
-(headless-tested).
+GUI-only. The geometry lives in rfstudio.core (boolean_*, fit_surface_to_scan,
+hidden_line_projection, export_svg_drawing).
 """
 
 import FreeCAD

@@ -9,7 +9,7 @@ relies on.
 """
 
 import sys, os, traceback, math
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import FreeCAD
 import Part
@@ -4281,7 +4281,7 @@ def test_every_icon_reference_resolves():
     from rfstudio import parametric
     from rfstudio.commands import metadata
 
-    res = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+    res = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "rfstudio", "resources")
     refs = {}
     for cid, entry in metadata._PANEL_COMMANDS.items():

@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
 """Blender-style 3-axis move gizmo (RGB arrows) built on Coin3D.
 
-Three SoTranslate1Dragger handles, one per world axis, dressed with colored
-arrow geometry (X=red, Y=green, Z=blue). Dragging an arrow translates the point
-along that axis; the panel gets a callback with the new world position.
+Three SoTranslate1Dragger handles, one per world axis (X=red, Y=green,
+Z=blue). Dragging an arrow translates the point along that axis and calls back
+with the new world position.
 
-GUI-only (needs pivy/Coin). Everything is guarded: if the Coin build differs,
-`ok` stays False and the panel falls back to its yellow marker with no gizmo.
-
-This already self-detects per-instance (try/except around _build()), unlike
-editmode.py's PointEditor/KnotEditor which assume native draggers are unsafe
-unconditionally -- see editmode.native_draggers_enabled() for the equivalent
-override there.
+GUI-only (pivy/Coin). Guarded per instance: if the Coin build differs, `ok`
+stays False and the panel falls back to its yellow marker. Compare
+editmode.native_draggers_enabled().
 """
 
 import FreeCAD

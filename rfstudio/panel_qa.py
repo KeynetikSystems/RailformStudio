@@ -1,15 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Class-A QA / review task panels: the surface review summary and the
-surfacing workflow guide. Split out of the old taskpanels.py monolith --
-see rfstudio.panel_base for the shared _ReportPanelBase scaffolding and
-selection helpers this module builds on.
+"""Class-A QA / review task panels: the surface review summary and the surfacing
+workflow guide.
 
-These panels run-and-report on demand; there's no parametric doc object to
-keep re-editable about a QA measurement, so (unlike panel_curve/
-panel_surface) they only need a Close button, not a commit/abort
-transaction.
+They run-and-report on demand with no parametric doc object, so they only need
+a Close button, not a commit/abort transaction (see panel_base._ReportPanelBase).
 
-GUI-only. The geometry it drives lives in rfstudio.core (headless-tested).
+GUI-only. The geometry lives in rfstudio.core.
 """
 
 from FreeCAD import Vector

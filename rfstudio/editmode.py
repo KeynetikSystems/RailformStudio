@@ -1,32 +1,22 @@
 # -*- coding: utf-8 -*-
-"""In-viewport point editing for curves -- ViewProvider edit mode, NO SoDragger.
+"""In-viewport point editing for curves: ViewProvider edit mode, no SoDragger.
 
-Coin draggers (SoTranslate1Dragger/SoDragPointDragger) reliably access-violate
-when driven from our code in this FreeCAD build, so editing is done the way Draft
-does it: static geometry (markers + RGB axis arrows) plus manual mouse handling
-via addEventCallback. Cursor motion is projected onto the view plane (free drag)
-or an axis (constrained). The document is committed only on mouse-up (deferred),
-never mid-event -- so it can't crash.
+Coin draggers access-violate when driven from our code in this FreeCAD build,
+so editing uses static geometry (markers + RGB axis arrows) and manual mouse
+handling via addEventCallback, as Draft does. Cursor motion is projected onto
+the view plane (free drag) or an axis (constrained); the document is committed
+on mouse-up only, never mid-event.
 
-This workaround is scoped to a SPECIFIC observed Coin/FreeCAD build
-combination, not a documented upstream limitation -- the crash has not been
-reproduced against every FreeCAD/Coin version this workbench might run on.
-Rather than hardcode that assumption permanently, it's exposed as a
-preference (Railform Studio -> "UseNativeDraggers", default off) so it can
-be re-tested and flipped on a build where SoDragger turns out to be fine,
-without a code change. See `native_draggers_enabled()` below.
+The crash was seen on one Coin/FreeCAD build only, so the workaround is behind
+the "UseNativeDraggers" preference (default off); see
+`native_draggers_enabled()`.
 
 Entered by double-clicking a curve (CurveVP.setEdit).
 
-Exception-handling policy in this file: callbacks invoked FROM a live Coin
-drag/mouse event (_on_move, _changed-style handlers, anything running
-mid-drag) catch-and-swallow silently and MUST keep doing so -- even a
-PrintWarning() call from inside one of those callbacks has reproduced the
-access violation this file works around. Everywhere else (finish(),
-teardown, document commits scheduled via QTimer) is a normal Qt/document
-context where logging on failure is safe and is preferred over bare `pass`,
-since silent failures there look identical to "nothing went wrong" from the
-user's side.
+Exception policy: callbacks that run FROM a live Coin drag/mouse event
+(_on_move, _changed-style handlers) must swallow errors silently -- even a
+PrintWarning() inside one has reproduced the access violation. Everywhere else
+(finish(), teardown, QTimer-scheduled commits) log failures instead of `pass`.
 """
 
 import math

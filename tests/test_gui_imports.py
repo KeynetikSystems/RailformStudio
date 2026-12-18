@@ -3,76 +3,25 @@
 (rfstudio.panel_*, taskpanels, commands, engines, workbench, toolshelf,
 gizmo, editmode, sketch3d, nurbspull).
 
-    python rfstudio/test_gui_imports.py        (from anywhere; works)
+    python tests/test_gui_imports.py
 
-Unlike test_core.py / test_panel_logic.py, this needs NO FreeCAD install at
-all -- FreeCAD, FreeCADGui, Part, PySide, and pivy are faked out below with
-permissive stand-ins good for exactly one thing: letting Python's import
-machinery execute every module's top-level statements (imports, class
-definitions -- including base classes -- module-level dict/list literals)
-without raising.
+Needs no FreeCAD install: FreeCAD, FreeCADGui, Part, PySide and pivy are faked
+with permissive stand-ins, just enough to execute every module's top-level
+statements. This is not a functional test; it catches, in under a second:
 
-This is deliberately NOT a functional test. It cannot verify that a panel
-actually *works* (see panel_base.py's own docstring: Silk/Curves import
-FreeCAD.Gui at load, so nothing that transitively imports FreeCADGui can
-run under freecadcmd either -- there's no way to functionally exercise this
-layer outside a live FreeCAD session). What it catches, cheaply, in well
-under a second, with zero FreeCAD dependency:
+  1. NameError or any other failure in module-level statements (class bases,
+     dict literals), including `import rfstudio` failing from sys.path.
+  2. `self.<method>()` calls that resolve to nothing in the class or its
+     locally-resolvable bases (static, since a fake Qt object would swallow
+     the AttributeError).
+  3. Bare names inside functions that resolve to nothing in scope (scope-aware:
+     lambda params, closures, default args, try/except-bound globals, module
+     dunders).
+  4. `rfstudio_module.attr` references that don't resolve on the real module,
+     e.g. a class renamed or deleted while every module still imports.
+  5. Qt class bases in modules that never import PySide at module scope.
 
-  1. A NameError at class-definition time or any other module-level
-     statement -- e.g. `class Foo(_BaseFP):` when _BaseFP was never
-     imported, or a dict literal built from names that don't exist.
-     Also: a module missing from sys.path entirely (`import rfstudio`
-     failing) -- _ensure_repo_on_path() makes any invocation work.
-  2. `self.<method>()` calls that resolve to nothing defined anywhere in
-     the calling class or its (locally-resolvable) base classes -- a
-     static, source-level check, since a fake Qt object would happily
-     swallow the AttributeError this catches in real life.
-  3. Bare names inside functions that resolve to nothing in scope
-     (missing `self.`, a deleted assignment, ...). Scope-aware: lambda
-     parameters, closures over enclosing-function locals, nested-def
-     default arguments, try/except-bound module globals (toolshelf's
-     QtWidgets) and module dunders (__file__) all resolve first, so a
-     clean run means real issues. This is the pyflakes-grade net.
-  4. `rfstudio_module.attr` references that don't resolve on the real
-     module -- catches a class or function being renamed/deleted while
-     every module still imports fine (the KnotEditor incident: a
-     scripted edit deleted the class header and the failure only showed
-     at runtime as `module has no attribute 'KnotEditor'`).
-  5. Qt class bases (class Foo(QtWidgets.Bar)) in modules that never
-     import PySide at module scope -- i.e. subclasses that evaluate Qt
-     names at import time despite Qt being loaded lazily (W5: the
-     workbench-load crash class).
-
-This file exists because of real bugs that shipped past manual review:
-
-  1. panel_curve.py had ~440 lines of parametric.py's FeaturePython/
-     ViewProvider classes accidentally duplicated onto the end of the
-     file, with none of the required imports -- a NameError the instant
-     the module was imported, which took the whole workbench down
-     (commands.py -> taskpanels.py -> panel_curve.py import chain).
-     Caught by check #1 below.
-  2. CurvePanel._build() called self._scalar_controls(), a method that
-     was only ever implemented on the unrelated SurfacePanel class -- an
-     AttributeError the instant any curve-drawing panel was opened.
-     Caught by check #2 below.
-  3. BlendPanel._sample_blend_curve referenced a bare `obj` that was
-     never bound (should have been `self.obj`) -- a NameError the
-     instant a BlendCurve conversion was attempted. Caught by checks
-     #1/#3 (see check_bare_undefined_names).
-  4. A scripted class edit deleted `class KnotEditor(object):` in
-     editmode.py, folding 35 methods into the previous class -- every
-     module still imported cleanly; the panel died at runtime with
-     `has no attribute 'KnotEditor'`. Caught by check #4.
-  5. Sketch3DPanel's dim-preview row (`dim_preview_btn`, `_ready =
-     True`, `_update_status()`) was stranded inside
-     `_remove_constraint_highlight()` referencing an undefined `lay`,
-     so the button never appeared, `_ready` stayed False (status stuck)
-     and dim-list clicks died inside a swallow-everything except.
-     Caught by check #3 -- the ONLY check in this suite that saw it.
-
-None of these needed a running FreeCAD to catch. This test would have
-failed immediately on all five, in CI, before any of them reached a user.
+Each check was added after a bug that shipped past review; see git history.
 """
 
 import ast
@@ -142,13 +91,12 @@ def _install_fakes():
 
 def _ensure_repo_on_path():
     """Make `import rfstudio` work no matter how this file is invoked
-    (`python rfstudio/test_gui_imports.py`, `python -m
-    rfstudio.test_gui_imports`, or from inside rfstudio/): the package
+    (`python tests/test_gui_imports.py`, `python -m
+    tests.test_gui_imports`, or from inside tests/): the package
     lives one level ABOVE this file, which is NOT on sys.path when the
     script is run directly -- the original reason every mocked import
     failed with `No module named 'rfstudio'`."""
-    pkg_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.dirname(pkg_dir)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if repo_root and repo_root not in sys.path:
         sys.path.insert(0, repo_root)
 
@@ -218,9 +166,8 @@ _BUILTIN_NAMES = set(dir(builtins)) | {"self", "cls", "__class__"} \
 
 
 def _rfstudio_dir():
-    here = os.path.dirname(os.path.abspath(__file__))
-    candidate = os.path.join(here, "rfstudio")
-    return candidate if os.path.isdir(candidate) else here
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "rfstudio")
 
 
 def _collect_class_info(root_dir):

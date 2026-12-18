@@ -138,8 +138,8 @@ properties:
 
 | FreeCAD | OS | Status |
 |---|---|---|
-| **1.1.4** | Windows 11 | **Tested.** Headless suites (`test_core.py`, `test_panel_logic.py`, `test_panel_base.py`, `test_bezier_handles.py`, `test_provider_chains.py`, `rfstudio/test_gui_imports.py`) all pass — and exit nonzero on failure, so CI can trust them. The real-GUI command test (`test_gui_commands.py`, 134/134 checks on 2026-12-15) is tracked in this repo but needs a live `FreeCADGui`, so it is the one suite `run_tests.py` reports as SKIP; run it by hand with `freecad.exe`. |
-| **26.3.0** | Windows 11 | **Spot-checked 2026-12-15.** `test_core.py`, `test_panel_logic.py` and `test_bezier_handles.py` pass. |
+| **1.1.4** | Windows 11 | **Tested.** Headless suites (`tests/test_core.py`, `tests/test_panel_logic.py`, `tests/test_panel_base.py`, `tests/test_bezier_handles.py`, `tests/test_provider_chains.py`, `tests/test_gui_imports.py`) all pass — and exit nonzero on failure, so CI can trust them. The real-GUI command test (`tests/test_gui_commands.py`, 134/134 checks on 2026-12-15) is tracked in this repo but needs a live `FreeCADGui`, so it is the one suite `run_tests.py` reports as SKIP; run it by hand with `freecad.exe`. |
+| **26.3.0** | Windows 11 | **Spot-checked 2026-12-15.** `tests/test_core.py`, `tests/test_panel_logic.py` and `tests/test_bezier_handles.py` pass. |
 | 1.1.0 (AppImage) | Ubuntu (GitHub Actions) | **CI.** `.github/workflows/test.yml` downloads the official 1.1.0 AppImage and runs the headless suites on every push/PR to `main`; the mocked-Qt suites run under stock `python3`. |
 | 1.0.x | any | **Not supported.** `package.xml` floor raised to 1.1 in 0.1.1; 1.0 was never verified. |
 | macOS | — | **Not tested.** (Local runs are Windows; Linux cover is CI-only.) |
@@ -180,14 +180,14 @@ exists. `deps.report_single_points_of_failure` therefore reports an empty list
 — no curated action depends on a single external engine any more.
 `engines.validate_providers()` statically checks every chain (typo'd native
 names, unknown provider kinds, DELEGATIONS/PROVIDERS drift) at workbench
-activation and in `test_core.py`.
+activation and in `tests/test_core.py`.
 
 ## For developers
 
 ### Layout
 | Path | Role | Testable headless? |
 |------|------|--------------------|
-| `rfstudio/core/` | **Gui-free** geometry package: OCCT surfacing, curves, trimming, manufacturing, QA, Blender rail interchange (JSON → exact NURBS) | ✅ `test_core.py` |
+| `rfstudio/core/` | **Gui-free** geometry package: OCCT surfacing, curves, trimming, manufacturing, QA, Blender rail interchange (JSON → exact NURBS) | ✅ `tests/test_core.py` |
 | `rfstudio/parametric.py` | Parametric FeaturePython objects (Loft, Gordon, Coons, sweeps, mirror, …) | partial |
 | `rfstudio/engines.py` | Provider chains (native-first) + the Curves fallback map | partial |
 | `rfstudio/deps.py` | Optional-engine detection + lazy command registration | partial |
@@ -215,7 +215,7 @@ python run_tests.py            # everything
 python run_tests.py core logic  # only suites whose name matches a filter
 ```
 
-It discovers every `test_*.py` (plus `rfstudio/test_gui_imports.py`), runs the
+It discovers every `tests/test_*.py`, runs the
 ones that `import FreeCAD` under `freecadcmd` and the rest under plain Python,
 and prints a PASS/FAIL/SKIP table. Set `FREECADCMD` if `freecadcmd` is not on
 `PATH`. A missing `freecadcmd` is a FAILURE, not a skip — quietly not running
@@ -247,7 +247,7 @@ session (see below).
 Two conventions keep the suite honest: test modules are **discovered**, not
 listed (a defined-but-unlisted `test_*` function never runs, which had already
 happened), and the workflow calls `run_tests.py` rather than enumerating steps.
-A suite that needs a live GUI (currently only `test_gui_commands.py`) declares
+A suite that needs a live GUI (currently only `tests/test_gui_commands.py`) declares
 `RAILFORM_MANUAL_TEST` in its docstring and is reported as SKIP rather than
 silently ignored.
 

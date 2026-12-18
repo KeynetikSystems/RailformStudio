@@ -1,18 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Mirror / symmetric-modeling geometry helpers.
+"""Mirror / symmetric-modeling geometry helpers (Gui-free, Vector math only).
 
-Gui-free, like core.py -- these only touch Vector math, never FreeCADGui,
-so they're headlessly testable. Split into their own module rather than
-folded into core.py so this specific feature area (live symmetric editing
-+ parametric MirrorFP) has one obvious home.
-
-Two independent capabilities live on top of these primitives:
-  * Live bidirectional symmetric editing of a SINGLE curve object
-    (editmode.PointEditor.set_symmetry) -- "model only half" by dragging
-    either side of one object; the other side follows in real time.
-  * MirrorFP (parametric.py) -- a separate, one-way parametric mirror
-    object (Source -> mirrored copy), optionally welded into one
-    continuous shell/solid via core.stitch_shell.
+Used by:
+  * live bidirectional symmetric editing of a single curve
+    (editmode.PointEditor.set_symmetry), and
+  * MirrorFP (parametric.py), a one-way parametric mirror, optionally welded
+    into one shell/solid via core.stitch_shell.
 """
 
 from FreeCAD import Vector

@@ -4,19 +4,11 @@
     python run_tests.py              # everything
     python run_tests.py core logic   # only suites whose path matches a filter
 
-Why this exists
----------------
-The suites need DIFFERENT interpreters: the core/geometry tests (`import
-FreeCAD`) must run under `freecadcmd`, while the GUI static checkers fake
-FreeCAD and Qt and run under plain Python. That meant they were started by hand
--- and in CI by a hand-maintained list of workflow steps. Hand-maintained lists
-rot exactly one way: a new test module is added and simply never runs. That has
-already happened here once (six `test_core.py` functions, and the two dead
-`RFS_SurfaceReview` / `RFS_WorkflowGuide` commands they would have caught).
-
-So: discover every `test_*.py` (plus `rfstudio/test_gui_imports.py`), pick the
-interpreter from the file's own imports, run them all, and fail if any suite
-fails or exits without producing a verdict line.
+Discovers every tests/test_*.py. A suite that imports FreeCAD at module level
+runs under `freecadcmd` (set FREECADCMD if it is not on PATH); the rest run
+under plain Python. Suites marked RAILFORM_MANUAL_TEST need a live GUI and are
+reported as SKIP. A suite fails if it exits nonzero, prints a failure, or
+produces no verdict line.
 
 Exit status is 0 only if every suite passed.
 """
@@ -28,9 +20,6 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-
-#: Suites outside the repo root (they live inside the package).
-EXTRA_SUITES = [os.path.join("rfstudio", "test_gui_imports.py")]
 
 #: A suite that needs FreeCAD is one that imports it at module level.
 _FREECAD_IMPORT = re.compile(r"^\s*(?:import FreeCAD\b|from FreeCAD import)", re.M)
@@ -48,9 +37,7 @@ _VERDICT = re.compile(
 
 
 def discover(filters):
-    paths = sorted(glob.glob(os.path.join(ROOT, "test_*.py")))
-    paths += [os.path.join(ROOT, p) for p in EXTRA_SUITES
-              if os.path.exists(os.path.join(ROOT, p))]
+    paths = sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
     if filters:
         paths = [p for p in paths
                  if any(f.lower() in os.path.basename(p).lower() for f in filters)]

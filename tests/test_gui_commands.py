@@ -2,17 +2,13 @@
 """Real-GUI regression test for command-set availability gating.
 
 RAILFORM_MANUAL_TEST: needs a live GUI (FreeCADGui), so run_tests.py skips it.
+Run outside freecadcmd:
 
-Run OUTSIDE freecadcmd (FreeCADGui only exists in the GUI binary):
+    & "C:\\Program Files\\FreeCAD 1.1\\bin\\freecad.exe" tests/test_gui_commands.py
 
-    & "C:\\Program Files\\FreeCAD 1.1\\bin\\freecad.exe" test_gui_commands.py
-
-It recreates every curated command object and calls IsActive() in three
-states -- no document, document with no selection, document with rail/
-profile curves selected. Guards against the IsActive()-raises ->
-button-greys-out class of bug (e.g. PanelCommand losing its `_id`, which
-used to grey out every panel command in _PANEL_NEEDS_SELECTION). Prints
-PASS/FAIL lines; a traceback on any IsActive is a failure.
+Recreates every curated command object and calls IsActive() with no document,
+a document with no selection, and a document with rail/profile curves
+selected. A traceback from any IsActive is a failure.
 """
 
 import os

@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
 """Surface-building/manufacturability task panels: SurfacePanel (Loft/Gordon/
-Coons/Fill/Match/Sweep), the purpose-built LoftPanel, the
-Offset/Thicken/Shell/BlendSurf manufacturability panels, and
-StitchShellPanel (sew a finished patch network into one shell/solid).
-Split out of the old taskpanels.py monolith -- see rfstudio.panel_base for
-the shared _EditPanelBase scaffolding, selection helpers, and _CurveGroup
-widget this module builds on.
+Coons/Fill/Match/Sweep), LoftPanel, the Offset/Thicken/Shell/BlendSurf panels,
+and StitchShellPanel (sew a patch network into one shell/solid).
 
-GUI-only. The geometry it drives lives in rfstudio.core (headless-tested).
+Builds on rfstudio.panel_base. GUI-only; the geometry lives in rfstudio.core.
 """
 
 import FreeCAD

@@ -1,29 +1,22 @@
 # -*- coding: utf-8 -*-
 """Curated task panels -- re-export shim.
 
-This used to be one ~2500-line file doing the job of four. The panel
-implementations now live in a handful of focused modules:
-  * rfstudio.panel_base    -- shared selection helpers, _CurveGroup widget,
-                              and the _EditPanelBase / _ReportPanelBase
-                              scaffolding (open/commit/abort-transaction,
-                              resetEdit/closeDialog teardown) every panel
-                              below now derives from instead of
-                              reimplementing.
-  * rfstudio.panel_curve   -- CurvePanel, BlendPanel.
+Implementations live in:
+  * rfstudio.panel_base    -- selection helpers, _CurveGroup widget, and the
+                              _EditPanelBase / _ReportPanelBase scaffolding
+  * rfstudio.panel_curve   -- CurvePanel, BlendPanel
   * rfstudio.panel_surface -- SurfacePanel, LoftPanel, OffsetThickenPanel,
-                              ShellPanel, BlendSurfPanel.
-  * rfstudio.panel_qa      -- SurfaceReviewPanel, WorkflowGuidePanel.
-  * rfstudio.panel_import  -- ImportRailsPanel.
+                              ShellPanel, BlendSurfPanel
+  * rfstudio.panel_qa      -- SurfaceReviewPanel, WorkflowGuidePanel
+  * rfstudio.panel_import  -- ImportRailsPanel
   * rfstudio.panel_solids  -- BooleanPanel, MeshToSurfacePanel,
-                              HiddenLineExportPanel, MirrorPanel.
+                              HiddenLineExportPanel, MirrorPanel
 
-This module re-exports everything under the old `rfstudio.taskpanels` name
-so existing call sites keep working unchanged, both
+Everything is re-exported under this name, so both
 `from rfstudio import taskpanels; taskpanels.LoftPanel(...)` and
-`from rfstudio.taskpanels import LoftPanel`.
+`from rfstudio.taskpanels import LoftPanel` work.
 
-GUI-only. The geometry these panels drive lives in rfstudio.core
-(headless-tested).
+GUI-only. The geometry these panels drive lives in rfstudio.core.
 """
 
 from rfstudio.panel_base import (  # noqa: F401

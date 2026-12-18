@@ -1,20 +1,14 @@
 # -*- coding: utf-8 -*-
 """Headless test of the GUI panels' pure decision logic (rfstudio.panel_logic).
 
-    python test_panel_logic.py
-    & "C:\\Program Files\\FreeCAD 1.1\\bin\\freecadcmd.exe" test_panel_logic.py
+    python tests/test_panel_logic.py
+    & "C:\\Program Files\\FreeCAD 1.1\\bin\\freecadcmd.exe" tests/test_panel_logic.py
 
-Unlike test_core.py, this file has NO FreeCAD dependency at all -- panel_logic
-is plain Python -- so it runs under a stock `python` interpreter too. It's the
-GUI-side counterpart to test_core.py's headless safety net: the panels
-themselves (rfstudio.panel_*) can't be imported here (they pull in
-FreeCADGui, which pulls in Silk/Curves' Gui-at-load code), but the readiness/
-status decisions those panels make are plain data-in/data-out and are
-covered here.
+No FreeCAD dependency, so it also runs under stock Python.
 """
 
 import sys, os, traceback
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rfstudio import panel_logic
 

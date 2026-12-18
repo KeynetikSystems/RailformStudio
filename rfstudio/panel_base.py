@@ -1,17 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Shared scaffolding for GUI task panels: base classes, selection helpers,
-and the reusable _CurveGroup link-list widget.
+"""Shared scaffolding for GUI task panels.
 
-Split out so panel_curve/panel_surface/panel_qa/panel_import share ONE
-implementation of:
   * _EditPanelBase   -- commit/abort-transaction + resetEdit/closeDialog
-                        teardown for panels that edit a parametric doc
-                        object (CurvePanel, SurfacePanel, LoftPanel, ...).
-  * _ReportPanelBase -- Close-only scaffolding for run-and-report QA
-                        panels with no doc object to keep re-editable.
-  * _CurveGroup      -- a labelled link-list group box (Add selected /
-                        Remove / optional Up-Down reorder) used by every
-                        SurfacePanel kind and LoftPanel.
+                        teardown for panels that edit a parametric doc object.
+  * _ReportPanelBase -- Close-only scaffolding for run-and-report QA panels.
+  * _CurveGroup      -- labelled link-list group box (Add selected / Remove /
+                        optional Up-Down) used by every SurfacePanel kind.
   * selection helpers used across panels.
 
 GUI-only.

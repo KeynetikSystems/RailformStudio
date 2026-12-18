@@ -2,34 +2,17 @@
 """Recompute-outcome reporting for the parametric FeaturePython objects.
 
 Every Railform feature records what its last recompute did in a read-only
-`Status` property, and a feature that could NOT build ends up with an EMPTY
-Shape.
+`Status` property, and a feature that could not build ends up with an EMPTY
+Shape (an honest empty beats a stale surface that no longer matches the
+inputs).
 
-Why this exists
----------------
-Every `execute()` used to wrap its body in `except Exception as exc:
-PrintError(...)` and leave `obj.Shape` untouched on failure. Two consequences,
-both bad and both invisible in the UI:
+Gui-free (FreeCAD + Part only) so test_core.py can exercise it headlessly;
+`rfstudio.parametric` imports FreeCADGui and cannot be imported by freecadcmd.
 
-  * a message in the Report view is easy to miss, and
-  * keeping the previous shape means the tree looks healthy and the viewport
-    shows a surface that no longer corresponds to the inputs -- a FAILED edit
-    is indistinguishable from a successful one.
-
-The `Thickness` group already did this correctly for one sub-feature
-(`ThicknessStatus` + fall back to the plain surface); this module generalises
-the same idea to the whole feature layer, including the "inputs are not
-complete yet" case, which used to be a bare `return` with no explanation.
-
-Gui-free on purpose (FreeCAD + Part only) so test_core.py can exercise it
-headlessly: `rfstudio.parametric` imports FreeCADGui at module load and cannot
-be imported by `freecadcmd`.
-
-execute() contract after @reported_feature
-------------------------------------------
+execute() contract after @reported_feature:
   * return None  -> built: Shape replaced, Status = "OK"
   * return str   -> inputs incomplete/unsupported: Shape CLEARED, Status = the
-                    message (an honest empty beats a stale, unrelated surface)
+                    message
   * raise        -> Shape CLEARED, Status = "Failed: <reason>", reason printed
 
 A build that succeeded by a degraded route (a guide-rail sweep falling back to
